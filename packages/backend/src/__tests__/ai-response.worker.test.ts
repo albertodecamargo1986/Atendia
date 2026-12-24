@@ -273,6 +273,16 @@ describe('IA — corridas e falhas', () => {
 describe('reservas', () => {
   const files = ['a', 'b'].map((id) => ({ id, title: 'Foto ' + id, mediaUrl: '/uploads/t1/' + id + '.jpg', mediaType: 'IMAGE', mimetype: 'image/jpeg' }));
 
+  it('contato do responsável sai em mensagem de texto separada, depois da resposta', async () => {
+    mocks.buildBookingToolkit.mockResolvedValue({ pendingMedia: [], pendingContact: 'Fale direto com Marina https://wa.me/5511987654321' });
+    await run(job('m3'));
+    const jobs = mocks.outboundAdd.mock.calls;
+    const contact = jobs.find((c: any[]) => /wa\.me/.test(c[1].content));
+    expect(contact?.[0]).toBe('send');
+    expect(contact?.[1]).toMatchObject({ automatic: true });
+    expect(contact?.[2].delay).toBeGreaterThan(0);
+  });
+
   it('fotos saem depois do texto, pela fila automática (mesmos limites anti-banimento)', async () => {
     mocks.buildBookingToolkit.mockResolvedValue({ pendingMedia: files });
     await run(job('m3'));

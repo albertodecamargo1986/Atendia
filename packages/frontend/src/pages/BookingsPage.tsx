@@ -9,7 +9,7 @@ import { BigButton, Sheet } from '../components/bookings/Big';
 import { askConfirm } from '../components/ui/ConfirmDialog';
 import { useSocketEvent } from '../hooks/useSocket';
 import { getErrorMessage } from '../lib/errors';
-import { brl, get, monthName, post, shiftMonth, type Booking, type BookingList, type Settings } from '../lib/bookings';
+import { brl, del, get, monthName, post, shiftMonth, type Booking, type BookingList, type Settings } from '../lib/bookings';
 import { isOwnerOrAdmin, useAuthStore } from '../stores/auth';
 
 type View = 'current' | 'month' | 'cancelled';
@@ -57,6 +57,17 @@ export default function BookingsPage() {
   }
   async function restore(b: Booking) {
     try { await post(`/${b.id}/restore`); toast.success('A reserva voltou a valer'); void load(); } catch (err) { toast.error(getErrorMessage(err)); }
+  }
+
+  async function remove(b: Booking) {
+    const paid = b.amountPaid > 0 ? `Atenção: já foi pago ${brl(b.amountPaid)}. ` : '';
+    const other = b.status === 'ACTIVE' ? ' Se quiser só liberar o quarto e guardar o registro, toque em "Mudar" e depois em "Cancelar esta reserva".' : '';
+    if (!(await askConfirm({
+      title: `Apagar a reserva de ${b.guestName}?`,
+      description: `${paid}Ela some do AtendIA, da agenda e da planilha, e não dá para desfazer. O cliente não é avisado.${other}`,
+      confirmLabel: 'Sim, apagar', cancelLabel: 'Não', danger: true,
+    }))) return;
+    try { await del(`/${b.id}`); toast.success('Reserva apagada'); void load(); } catch (err) { toast.error(getErrorMessage(err)); }
   }
 
   const review = list.filter((b) => b.status === 'ACTIVE' && needsReview(b));
@@ -116,7 +127,7 @@ export default function BookingsPage() {
             {g.map((b) => (
               <BookingCard
                 key={b.id} b={b} today={today} onEdit={() => setOpen({ kind: 'edit', id: b.id })} onPay={() => pay(b)}
-                onReceipts={() => setOpen({ kind: 'receipts', id: b.id })} onRestore={() => restore(b)}
+                onReceipts={() => setOpen({ kind: 'receipts', id: b.id })} onRestore={() => restore(b)} onDelete={() => remove(b)}
               />
             ))}
           </div>

@@ -16,7 +16,7 @@ vi.mock('../lib/redis.js', () => ({ default: {} }));
 vi.mock('../services/booking.service.js', () => svc);
 
 import {
-  STAFF_ONLY_REASONS, addDays, brl, checkReceipt, customerReason, dayString, firstFullNight, holderNameMatches, parseDay, paymentStatusFor, pixKeyMatches, rejectionMessage, todayString,
+  STAFF_ONLY_REASONS, addDays, brl, checkReceipt, contactMessage, customerReason, dayString, firstFullNight, holderNameMatches, parseDay, paymentStatusFor, pixKeyMatches, rejectionMessage, todayString,
   type ReceiptReading,
 } from '../lib/booking-rules.js';
 import { buildBookingToolkit } from '../services/booking-agent.service.js';
@@ -183,6 +183,22 @@ describe('ferramentas do robô', () => {
   it('não existe ferramenta para marcar como pago', async () => {
     const kit = (await buildBookingToolkit('t1', conv))!;
     expect(kit.tools.map((t) => t.name)).toEqual(['consultar_quartos', 'criar_reserva', 'alterar_reserva', 'cancelar_reserva', 'enviar_arquivos']);
+  });
+
+  it('passa o contato do responsável só quando está cadastrado, mesmo com as reservas desligadas', async () => {
+    expect((await buildBookingToolkit('t1', conv))!.tools.some((t) => t.name === 'passar_contato')).toBe(false);
+    mockPrisma.lodgingSettings.findUnique.mockResolvedValue({ botEnabled: false, contactName: 'Marina', contactPhone: '(11) 98765-4321' });
+    const kit = (await buildBookingToolkit('t1', conv))!;
+    expect(kit.tools.map((t) => t.name)).toEqual(['passar_contato']);
+    expect(kit.instructions).not.toMatch(/98765/);
+    expect(kit.pendingContact).toBe('');
+    await kit.execute('passar_contato', {});
+    expect(kit.pendingContact).toContain('Marina pelo WhatsApp (11) 98765-4321');
+    expect(kit.pendingContact).toContain('https://wa.me/5511987654321');
+  });
+  it('telefone inválido não vira contato', () => {
+    expect(contactMessage('Marina', '98765')).toBe('');
+    expect(contactMessage('', '+55 11 98765-4321')).toMatch(/o responsável .*wa\.me\/5511987654321/s);
   });
 
   it('no máximo 3 arquivos por resposta, sem repetir', async () => {

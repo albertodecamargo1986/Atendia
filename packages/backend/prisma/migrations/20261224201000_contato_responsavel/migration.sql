@@ -1,0 +1,2 @@
+ALTER TABLE "LodgingSettings" ADD COLUMN "contactName" TEXT NOT NULL DEFAULT '',
+ADD COLUMN "contactPhone" TEXT NOT NULL DEFAULT '';

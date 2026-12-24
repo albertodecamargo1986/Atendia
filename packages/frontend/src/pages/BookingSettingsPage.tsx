@@ -213,7 +213,7 @@ export default function BookingSettingsPage() {
       </Block>
 
       {s && (
-        <Block title="Pix, horários e robô">
+        <Block title="Pix, horários, responsável e robô">
           <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void saveSettings(s); }}>
             <div className="grid sm:grid-cols-2 gap-5">
               <BigInput label="Nome do lugar" value={s.name} onChange={(e) => setS({ ...s, name: e.target.value })} />
@@ -222,6 +222,8 @@ export default function BookingSettingsPage() {
               <span className="hidden sm:block" />
               <BigInput label="Hora normal de entrada" type="time" value={s.defaultCheckIn} onChange={(e) => setS({ ...s, defaultCheckIn: e.target.value })} />
               <BigInput label="Hora normal de saída" type="time" value={s.defaultCheckOut} onChange={(e) => setS({ ...s, defaultCheckOut: e.target.value })} />
+              <BigInput label="Quem atende em pessoa" hint="Nome que o robô fala ao cliente." value={s.contactName} onChange={(e) => setS({ ...s, contactName: e.target.value })} autoComplete="off" />
+              <BigInput label="Celular dessa pessoa (com DDD)" type="tel" hint="O robô manda este WhatsApp quando o cliente pede para falar com alguém. Não use o mesmo número do robô." value={s.contactPhone} onChange={(e) => setS({ ...s, contactPhone: e.target.value })} autoComplete="off" />
             </div>
             <label className="flex items-center gap-4 text-xl font-bold min-h-[56px]">
               <input type="checkbox" className="w-8 h-8 accent-black shrink-0" checked={s.botEnabled} onChange={(e) => setS({ ...s, botEnabled: e.target.checked })} />

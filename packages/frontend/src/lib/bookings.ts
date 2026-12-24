@@ -18,7 +18,7 @@ export interface Booking {
 export interface BookingList { today: string; bookings: Booking[]; looseReceipts: Receipt[]; total: number; received: number }
 export interface Room { id: string; name: string; description: string; dailyRate: number; capacity: number }
 export interface RoomOption extends Room { available: boolean }
-export interface Settings { name: string; pixKey: string; pixHolderName: string; defaultCheckIn: string; defaultCheckOut: string; botEnabled: boolean }
+export interface Settings { name: string; pixKey: string; pixHolderName: string; contactName: string; contactPhone: string; defaultCheckIn: string; defaultCheckOut: string; botEnabled: boolean }
 export interface BotMedia { id: string; title: string; description: string; mediaUrl: string; mediaType: 'IMAGE' | 'VIDEO'; roomId: string | null; room: { id: string; name: string } | null }
 export interface GoogleStatus {
   appReady: boolean; addressReady: boolean; redirectUri: string; connected: boolean; email: string | null;

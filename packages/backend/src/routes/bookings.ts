@@ -144,6 +144,7 @@ router.get('/availability', asyncHandler(async (req, res) => {
 }));
 router.post('/', asyncHandler(async (req, res) => { res.status(201).json(await svc.createBooking(tenant(req), req.body, { actor: 'HUMAN' })); }));
 router.patch('/:id', asyncHandler(async (req, res) => { res.json(await svc.updateBooking(tenant(req), req.params.id, req.body, 'HUMAN')); }));
+router.delete('/:id', asyncHandler(async (req, res) => { await svc.deleteBooking(tenant(req), req.params.id); res.json({ ok: true }); }));
 router.post('/:id/cancel', asyncHandler(async (req, res) => { res.json(await svc.cancelBooking(tenant(req), req.params.id, 'HUMAN')); }));
 router.post('/:id/restore', asyncHandler(async (req, res) => { res.json(await svc.restoreBooking(tenant(req), req.params.id)); }));
 router.post('/:id/paid', asyncHandler(async (req, res) => {

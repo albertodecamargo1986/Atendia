@@ -156,6 +156,10 @@ export async function processAiResponseJob(job: Pick<Job<AIResponseJobData>, 'da
       await deliverMedia({ tenantId, conversationId, route, files: toolkit.pendingMedia })
         .catch((err) => console.error('[Reservas] envio de arquivos falhou:', err.message));
     }
+    if (toolkit?.pendingContact) {
+      await deliverContact({ tenantId, conversationId, route, content: toolkit.pendingContact, delay: MEDIA_GAP_MS * (toolkit.pendingMedia.length + 1) })
+        .catch((err) => console.error('[Reservas] envio do contato falhou:', err.message));
+    }
     // A IA respondeu: a contagem de "mensagem repetida" recomeça
     await resetRepeatedMessage(conversationId).catch(() => {});
     return result;
@@ -185,6 +189,19 @@ async function deliverMedia(p: {
       media: { mediaType: file.mediaType, url: file.mediaUrl, mimetype: file.mimetype, caption: file.title },
     }, { jobId: `out-${message.id}`, delay: MEDIA_GAP_MS * (i + 1) });
   }
+}
+
+/** Contato do responsável: sempre em texto (nunca em áudio), para o cliente poder tocar no link. */
+async function deliverContact(p: {
+  tenantId: string; conversationId: string; route: { sessionId: string; jid: string } | null; content: string; delay: number;
+}) {
+  const message = await prisma.message.create({ data: { conversationId: p.conversationId, role: 'ASSISTANT', content: p.content } });
+  emit([`tenant:${p.tenantId}`, `conversation:${p.conversationId}`], 'message:new', { conversationId: p.conversationId, message });
+  if (!p.route) return;
+  await whatsappOutboundQueue.add('send', {
+    sessionId: p.route.sessionId, tenantId: p.tenantId, conversationId: p.conversationId, jid: p.route.jid,
+    content: p.content, messageId: message.id, automatic: true,
+  }, { jobId: `out-${message.id}`, delay: p.delay });
 }
 
 async function deliverAiAnswer(params: {

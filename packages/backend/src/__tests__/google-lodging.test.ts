@@ -18,6 +18,7 @@ vi.mock('../lib/prisma.js', () => ({
     },
     booking: {
       findMany: vi.fn(async ({ where }: any) => state.bookings.filter((b) => (where.calendarDirty ? b.calendarDirty : b.status === where.status))),
+      deleteMany: vi.fn(async ({ where }: any) => { state.bookings = state.bookings.filter((b) => !(b.id === where.id && b.status === where.status)); }),
       updateMany: vi.fn(async ({ where, data }: any) => { for (const b of state.bookings) if (!where.id || b.id === where.id) Object.assign(b, data); }),
     },
   },
@@ -100,6 +101,15 @@ describe('atualização', () => {
     reply = (m) => (m === 'DELETE' ? { status: 410 } : undefined);
     expect(await syncTenant('t1')).toBe('ok');
     expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
+  });
+  it('reserva apagada: tira o evento e só então some do banco', async () => {
+    state.bookings = [booking({ status: 'DELETED' })];
+    reply = (m) => (m === 'DELETE' ? { status: 503 } : undefined);
+    await expect(syncTenant('t1')).rejects.toThrow();
+    expect(state.bookings).toHaveLength(1);
+    reply = () => undefined;
+    expect(await syncTenant('t1')).toBe('ok');
+    expect(state.bookings).toHaveLength(0);
   });
   it('acesso retirado no Google: pede para conectar e não insiste', async () => {
     reply = (_m, u) => (u.includes('/token') ? { status: 400, body: { error: 'invalid_grant' } } : undefined);

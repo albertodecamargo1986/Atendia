@@ -5,7 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js'
 import { getIO } from '../lib/socket.js';
 import { queueGoogleSync } from '../workers/lodging-queue.js';
 import {
-  MAX_NIGHTS, STAFF_ONLY_REASONS, TIME_RE, addDays, brDay, customerReason, dayString, firstFullNight, fromCents, nightsBetween, parseDay, paymentStatusFor,
+  MAX_NIGHTS, STAFF_ONLY_REASONS, TIME_RE, addDays, brDay, brPhoneDigits, customerReason, dayString, firstFullNight, fromCents, nightsBetween, parseDay, paymentStatusFor,
   toCents, todayString,
 } from '../lib/booking-rules.js';
 
@@ -34,6 +34,8 @@ export const settingsSchema = z.object({
   name: z.string().trim().max(80).optional(),
   pixKey: z.string().trim().max(100).optional(),
   pixHolderName: z.string().trim().max(120).optional(),
+  contactName: z.string().trim().max(60).optional(),
+  contactPhone: z.string().trim().max(30).refine((v) => !v || !!brPhoneDigits(v), 'Escreva o celular do responsável com DDD').optional(),
   defaultCheckIn: time.optional(),
   defaultCheckOut: time.optional(),
   botEnabled: z.boolean().optional(),
@@ -51,6 +53,8 @@ export const mediaMetaSchema = z.object({
   description: z.string().trim().max(300).optional(),
   roomId: z.string().uuid().nullable().optional(),
 });
+
+const notDeleted = { status: { not: 'DELETED' } } satisfies Prisma.BookingWhereInput;
 
 const include = {
   room: { select: { id: true, name: true } },
@@ -232,7 +236,7 @@ function validateStay(checkIn: string, checkOut: string) {
 }
 
 export async function getBooking(tenantId: string, id: string): Promise<BookingView> {
-  const b = await prisma.booking.findFirst({ where: { id, tenantId }, include });
+  const b = await prisma.booking.findFirst({ where: { id, tenantId, ...notDeleted }, include });
   if (!b) throw new NotFoundError('Reserva', id);
   return serializeBooking(b);
 }
@@ -289,7 +293,7 @@ function clashError(roomName: string, clash: { guestName: string; checkInDate: D
 export async function updateBooking(tenantId: string, id: string, input: unknown, actor: Actor): Promise<BookingView> {
   const data = bookingInputSchema.partial().parse(input);
   await withTenantLock(tenantId, async (tx) => {
-    const cur = await tx.booking.findFirst({ where: { id, tenantId } });
+    const cur = await tx.booking.findFirst({ where: { id, tenantId, ...notDeleted } });
     if (!cur) throw new NotFoundError('Reserva', id);
     if (cur.status !== 'ACTIVE') throw new ValidationError('Esta reserva está cancelada');
 
@@ -332,7 +336,7 @@ export async function updateBooking(tenantId: string, id: string, input: unknown
 
 export async function cancelBooking(tenantId: string, id: string, actor: Actor): Promise<BookingView> {
   await withTenantLock(tenantId, async (tx) => {
-    const cur = await tx.booking.findFirst({ where: { id, tenantId } });
+    const cur = await tx.booking.findFirst({ where: { id, tenantId, ...notDeleted } });
     if (!cur) throw new NotFoundError('Reserva', id);
     if (actor === 'AI' && toCents(cur.amountPaid) > 0) {
       throw new ValidationError('Reserva com pagamento: só o responsável pela pousada pode cancelar.');
@@ -345,7 +349,7 @@ export async function cancelBooking(tenantId: string, id: string, actor: Actor):
 
 export async function restoreBooking(tenantId: string, id: string): Promise<BookingView> {
   await withTenantLock(tenantId, async (tx) => {
-    const cur = await tx.booking.findFirst({ where: { id, tenantId }, include: { room: true } });
+    const cur = await tx.booking.findFirst({ where: { id, tenantId, ...notDeleted }, include: { room: true } });
     if (!cur) throw new NotFoundError('Reserva', id);
     if (cur.roomId && cur.room) {
       const clash = await findClash(tx, tenantId, cur.roomId, cur.checkInDate, cur.checkOutDate, id);
@@ -359,6 +363,23 @@ export async function restoreBooking(tenantId: string, id: string): Promise<Book
   });
   bookingChanged(tenantId, id);
   return getBooking(tenantId, id);
+}
+
+/**
+ * Apaga de vez. Com a Google Agenda ligada, a reserva fica marcada até o evento sair de lá
+ * (a sincronização a remove do banco em seguida). Comprovantes já aceitos continuam guardados,
+ * soltos, para o mesmo Pix não valer duas vezes.
+ */
+export async function deleteBooking(tenantId: string, id: string): Promise<void> {
+  await withTenantLock(tenantId, async (tx) => {
+    const cur = await tx.booking.findFirst({ where: { id, tenantId, ...notDeleted } });
+    if (!cur) throw new NotFoundError('Reserva', id);
+    await tx.bookingReceipt.updateMany({ where: { bookingId: id, status: 'REVIEW' }, data: { status: 'REJECTED' } });
+    const google = await tx.lodgingSettings.findFirst({ where: { tenantId, googleRefreshEnc: { not: null } }, select: { id: true } });
+    if (google) await tx.booking.update({ where: { id }, data: { status: 'DELETED', updatedBy: 'HUMAN', calendarDirty: true } });
+    else await tx.booking.delete({ where: { id } });
+  });
+  bookingChanged(tenantId, id);
 }
 
 export type BookingListView = 'current' | 'month' | 'cancelled';
@@ -415,7 +436,7 @@ export async function recomputePayment(tx: Tx, bookingId: string) {
 /** Pessoa marca/desmarca a reserva como paga. */
 export async function setPaid(tenantId: string, id: string, paid: boolean): Promise<BookingView> {
   await withTenantLock(tenantId, async (tx) => {
-    const b = await tx.booking.findFirst({ where: { id, tenantId } });
+    const b = await tx.booking.findFirst({ where: { id, tenantId, ...notDeleted } });
     if (!b) throw new NotFoundError('Reserva', id);
     if (paid && toCents(b.totalAmount) <= 0) throw new ValidationError('Escreva o valor da diária antes de marcar como pago');
     if (paid) {
@@ -445,7 +466,7 @@ export async function reviewReceipt(tenantId: string, receiptId: string, input: 
     const r = await tx.bookingReceipt.findFirst({ where: { id: receiptId, tenantId } });
     if (!r) throw new NotFoundError('Comprovante', receiptId);
     const target = data.bookingId ?? r.bookingId;
-    if (target && !(await tx.booking.findFirst({ where: { id: target, tenantId } }))) throw new NotFoundError('Reserva', target);
+    if (target && !(await tx.booking.findFirst({ where: { id: target, tenantId, ...notDeleted } }))) throw new NotFoundError('Reserva', target);
     const amount = data.amount ?? (r.amount == null ? 0 : Number(r.amount));
     if (data.accept && !target) throw new ValidationError('Escolha de qual reserva é este comprovante');
     if (data.accept && toCents(amount) <= 0) throw new ValidationError('Escreva o valor que foi pago');

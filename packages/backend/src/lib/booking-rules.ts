@@ -171,3 +171,18 @@ export function firstFullNight(stays: { checkInDate: Date; checkOutDate: Date }[
   }
   return null;
 }
+
+/** Celular com DDD (com ou sem 55) → só dígitos com 55; '' se não for um telefone do Brasil. */
+export function brPhoneDigits(phone: string): string {
+  const d = phone.replace(/\D/g, '').replace(/^0+/, '');
+  if (d.length === 10 || d.length === 11) return `55${d}`;
+  return /^55\d{10,11}$/.test(d) ? d : '';
+}
+
+/** Mensagem com o contato de quem atende em pessoa ('' se o telefone não estiver cadastrado). */
+export function contactMessage(name: string, phone: string): string {
+  const d = brPhoneDigits(phone);
+  if (!d) return '';
+  const shown = `(${d.slice(2, 4)}) ${d.slice(4, -4)}-${d.slice(-4)}`;
+  return `Fale direto com ${name.trim() || 'o responsável'} pelo WhatsApp ${shown}.\nToque aqui para abrir a conversa: https://wa.me/${d}`;
+}

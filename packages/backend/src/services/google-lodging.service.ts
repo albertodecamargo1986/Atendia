@@ -142,6 +142,8 @@ export async function disconnect(tenantId: string) {
     body: new URLSearchParams({ token: decryptSecret(s.googleRefreshEnc) }), signal: AbortSignal.timeout(TIMEOUT_MS),
   }).catch(() => {});
   await prisma.lodgingSettings.update({ where: { tenantId }, data: { googleRefreshEnc: null, googleError: null } });
+  // Sem Google não há mais evento para tirar: conclui as exclusões pendentes
+  await prisma.booking.deleteMany({ where: { tenantId, status: 'DELETED' } });
 }
 
 async function tokenRequest(params: Record<string, string>): Promise<any> {
@@ -241,13 +243,17 @@ async function syncCalendar(api: Api, tenantId: string, name: string, savedId: s
   });
   for (const b of dirty) {
     const ev = calendarEvent(b);
-    if (b.status === 'CANCELLED') {
+    if (b.status !== 'ACTIVE') {
       try { await api('DELETE', `${events}/${ev.id}`); } catch (err) { if (!gone(err)) throw err; }
     } else {
       try { await api('PUT', `${events}/${ev.id}`, ev); } catch (err) {
         if (!gone(err)) throw err;
         await api('POST', events, ev);
       }
+    }
+    if (b.status === 'DELETED') {
+      await prisma.booking.deleteMany({ where: { id: b.id, status: 'DELETED' } });
+      continue;
     }
     // Se mudou durante o envio, continua marcada para a próxima atualização
     await prisma.booking.updateMany({ where: { id: b.id, updatedAt: b.updatedAt }, data: { calendarDirty: false } });

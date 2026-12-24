@@ -7,7 +7,7 @@
  */
 import type { AiToolkit } from './ai.service.js';
 import prisma from '../lib/prisma.js';
-import { addDays, brDay, brl, customerReason, dayString, parseDay, todayString } from '../lib/booking-rules.js';
+import { addDays, brDay, brl, contactMessage, customerReason, dayString, parseDay, todayString } from '../lib/booking-rules.js';
 import {
   availableRooms, cancelBooking, createBooking, listMedia, listRooms, serializeBooking, updateBooking, type BookingView,
 } from './booking.service.js';
@@ -22,6 +22,8 @@ export interface BotMediaFile { id: string; title: string; mediaUrl: string; med
 export interface BookingToolkit extends AiToolkit {
   /** Arquivos que a IA pediu para mandar: saem depois do texto, pela fila normal */
   pendingMedia: BotMediaFile[];
+  /** Contato de quem atende em pessoa: sai em mensagem separada, com o número escrito pelo sistema (nunca pela IA) */
+  pendingContact: string;
 }
 
 interface ConversationInfo { id: string; contactId: string | null; contactPhone: string | null }
@@ -56,9 +58,10 @@ function describe(b: BookingView): string {
 
 export async function buildBookingToolkit(tenantId: string, conversation: ConversationInfo): Promise<BookingToolkit | null> {
   const settings = await prisma.lodgingSettings.findUnique({ where: { tenantId } });
-  if (!settings?.botEnabled) return null;
-  const [rooms, media] = await Promise.all([listRooms(tenantId), listMedia(tenantId)]);
-  if (rooms.length === 0 && media.length === 0) return null;
+  if (!settings) return null;
+  const contact = contactMessage(settings.contactName ?? '', settings.contactPhone ?? '');
+  const [rooms, media] = settings.botEnabled ? await Promise.all([listRooms(tenantId), listMedia(tenantId)]) : [[], []];
+  if (rooms.length === 0 && media.length === 0 && !contact) return null;
 
   const mine = async () => {
     const rows = await prisma.booking.findMany({
@@ -77,6 +80,7 @@ export async function buildBookingToolkit(tenantId: string, conversation: Conver
   const lines: string[] = [];
   const tools: AiToolkit['tools'] = [];
   const pendingMedia: BotMediaFile[] = [];
+  let pendingContact = '';
   const listed = media.slice(0, MAX_MEDIA_LISTED);
 
   if (rooms.length > 0) {
@@ -116,6 +120,16 @@ export async function buildBookingToolkit(tenantId: string, conversation: Conver
       name: 'enviar_arquivos', description: 'Manda fotos ou vídeos da lista para o cliente.',
       parameters: { type: 'object', properties: { numeros: { type: 'array', items: { type: 'integer' }, description: 'Números da lista' } }, required: ['numeros'] },
     });
+  }
+
+  if (contact) {
+    const who = settings.contactName?.trim() || 'o responsável';
+    lines.push(
+      '--- Falar com uma pessoa ---',
+      `Se o cliente pedir para falar com o responsável, o dono, a recepção, uma pessoa${settings.contactName?.trim() ? `, ${who}` : ''}, ou reclamar e quiser alguém da equipe, use passar_contato na hora, sem insistir em resolver antes.`,
+      'O contato chega logo depois da sua mensagem: responda em uma frase curta e não escreva o número.',
+    );
+    tools.push({ name: 'passar_contato', description: `Manda ao cliente o WhatsApp de ${who} para falar direto com uma pessoa.`, parameters: { type: 'object', properties: {} } });
   }
 
   const roomByName = (name: unknown) => {
@@ -190,6 +204,10 @@ export async function buildBookingToolkit(tenantId: string, conversation: Conver
         await cancelBooking(tenantId, b.id, 'AI');
         return `Reserva ${b.number} cancelada.`;
       }
+      case 'passar_contato':
+        if (!contact) return 'Contato não cadastrado: diga que o responsável vai responder por aqui.';
+        pendingContact = contact;
+        return 'O contato será enviado logo depois da sua resposta.';
       case 'enviar_arquivos': {
         const wanted = (Array.isArray(a.numeros) ? a.numeros : []).map((n) => listed[Number(n) - 1]).filter(Boolean);
         for (const m of wanted) {
@@ -207,6 +225,7 @@ export async function buildBookingToolkit(tenantId: string, conversation: Conver
     instructions: lines.join('\n'),
     tools,
     pendingMedia,
+    get pendingContact() { return pendingContact; },
     execute: async (name, args) => {
       try {
         return await run(name, args);

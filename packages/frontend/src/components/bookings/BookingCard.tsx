@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot, CheckCircle2, LogIn, LogOut, MessageCircle, Paperclip, Pencil, Phone, Users, XCircle } from 'lucide-react';
+import { AlertTriangle, Bot, CheckCircle2, LogIn, LogOut, MessageCircle, Paperclip, Pencil, Phone, Trash2, Users, XCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { brl, longDay, weekday, type Booking } from '../../lib/bookings';
 import { BigButton } from './Big';
@@ -37,8 +37,8 @@ function Day({ kind, day, time, today }: { kind: 'in' | 'out'; day: string; time
   );
 }
 
-export default function BookingCard({ b, today, onEdit, onPay, onReceipts, onRestore }: {
-  b: Booking; today: string; onEdit: () => void; onPay: () => void; onReceipts: () => void; onRestore: () => void;
+export default function BookingCard({ b, today, onEdit, onPay, onReceipts, onRestore, onDelete }: {
+  b: Booking; today: string; onEdit: () => void; onPay: () => void; onReceipts: () => void; onRestore: () => void; onDelete: () => void;
 }) {
   const navigate = useNavigate();
   const cancelled = b.status === 'CANCELLED';
@@ -74,6 +74,7 @@ export default function BookingCard({ b, today, onEdit, onPay, onReceipts, onRes
           <>
             <p className="text-2xl font-extrabold">RESERVA CANCELADA</p>
             <BigButton onClick={onRestore}>Voltar a valer</BigButton>
+            <BigButton tone="danger" onClick={onDelete}><Trash2 size={24} aria-hidden /> Apagar</BigButton>
           </>
         ) : (
           <>
@@ -87,6 +88,7 @@ export default function BookingCard({ b, today, onEdit, onPay, onReceipts, onRes
               {!needsReview(b) && <BigButton onClick={onReceipts}><Paperclip size={24} aria-hidden /> Comprovante</BigButton>}
               <BigButton onClick={onEdit}><Pencil size={24} aria-hidden /> Mudar</BigButton>
               {b.ticketId && <BigButton onClick={() => navigate(`/tickets?ticket=${b.ticketId}`)}><MessageCircle size={24} aria-hidden /> Conversa</BigButton>}
+              <BigButton tone="danger" onClick={onDelete}><Trash2 size={24} aria-hidden /> Apagar</BigButton>
             </div>
           </>
         )}

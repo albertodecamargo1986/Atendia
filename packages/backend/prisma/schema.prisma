@@ -1002,6 +1002,9 @@ model LodgingSettings {
   pixHolderName   String  @default("")
   defaultCheckIn  String  @default("14:00")
   defaultCheckOut String  @default("12:00")
+  // Quem atende em pessoa: o robô passa este contato quando o cliente pede
+  contactName     String  @default("")
+  contactPhone    String  @default("")
   // O robô pode consultar quartos e criar/alterar reservas
   botEnabled      Boolean @default(true)
 
@@ -1091,6 +1094,8 @@ model Booking {
 enum BookingStatus {
   ACTIVE
   CANCELLED
+  // Apagada pela equipe: some das telas e é removida de vez depois de sair da Google Agenda
+  DELETED
 }
 
 enum BookingPaymentStatus {
