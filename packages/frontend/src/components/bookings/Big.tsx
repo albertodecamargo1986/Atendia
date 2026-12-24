@@ -90,12 +90,12 @@ export function BigInput({ label, hint, className = '', ...p }: InputHTMLAttribu
   );
 }
 
-export function BigArea({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+export function BigArea({ label, value, onChange, rows = 2 }: { label: string; value: string; onChange: (v: string) => void; rows?: number }) {
   const id = useId();
   return (
     <div>
       <label htmlFor={id} className="block text-lg font-bold mb-1.5">{label}</label>
-      <textarea id={id} rows={2} value={value} onChange={(e) => onChange(e.target.value)} className={FIELD} />
+      <textarea id={id} rows={rows} value={value} onChange={(e) => onChange(e.target.value)} className={FIELD} />
     </div>
   );
 }

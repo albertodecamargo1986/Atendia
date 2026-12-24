@@ -16,7 +16,7 @@ vi.mock('../lib/redis.js', () => ({ default: {} }));
 vi.mock('../services/booking.service.js', () => svc);
 
 import {
-  addDays, brl, checkReceipt, dayString, holderNameMatches, parseDay, paymentStatusFor, pixKeyMatches, todayString,
+  STAFF_ONLY_REASONS, addDays, brl, checkReceipt, customerReason, dayString, firstFullNight, holderNameMatches, parseDay, paymentStatusFor, pixKeyMatches, rejectionMessage, todayString,
   type ReceiptReading,
 } from '../lib/booking-rules.js';
 import { buildBookingToolkit } from '../services/booking-agent.service.js';
@@ -60,6 +60,17 @@ describe('chave Pix do comprovante', () => {
   });
 });
 
+describe('vagas', () => {
+  const d = (n: number) => parseDay(inDays(n))!;
+  const stay = (a: number, b: number) => ({ checkInDate: d(a), checkOutDate: d(b) });
+  it('acha a noite lotada; saída e entrada no mesmo dia não se chocam', () => {
+    expect(firstFullNight([stay(1, 3)], d(3), d(5), 1)).toBeNull();
+    expect(firstFullNight([stay(1, 4)], d(3), d(5), 1)).toEqual(d(3));
+    expect(firstFullNight([stay(1, 2), stay(2, 4)], d(1), d(4), 2)).toBeNull();
+    expect(firstFullNight([stay(1, 3), stay(2, 4)], d(1), d(4), 2)).toEqual(d(2));
+  });
+});
+
 describe('checkReceipt', () => {
   const reading: ReceiptReading = {
     isReceipt: true, completed: true, amount: 300, recipientKey: '(11) •••••-4321', recipientName: 'Ana Souza', payerName: 'João',
@@ -89,6 +100,19 @@ describe('checkReceipt', () => {
     const c = run(r, o);
     expect(c.ok).toBe(false);
     expect(c.reason).not.toBe('');
+  });
+  it('valor diferente aparece no motivo junto com o outro problema', () => {
+    expect(run({ amount: 150, recipientKey: '(21) 99999-0000' }).reason).toBe('A chave Pix do comprovante não é a da pousada. O comprovante é de R$ 150,00 e faltam R$ 300,00.');
+    expect(run({ recipientKey: '(21) 99999-0000' }).reason).not.toMatch(/faltam/);
+  });
+  it('motivo interno da equipe nunca vai para o cliente', () => {
+    for (const r of Object.values(STAFF_ONLY_REASONS)) expect(customerReason(r)).toBe('');
+    expect(customerReason(run({ amount: 100 }, { pixKey: '' }).reason)).toBe('O comprovante é de R$ 100,00 e faltam R$ 300,00.');
+  });
+  it('mensagem da recusa traz nome, reserva e motivo', () => {
+    const m = rejectionMessage({ guestName: 'João Silva', bookingNumber: 7, reason: 'O Pix não caiu na conta.' });
+    expect(m).toMatch(/^Oi, João! .*reserva nº 7/);
+    expect(m).toContain('Motivo: O Pix não caiu na conta.');
   });
   it('chave visível errada derruba mesmo com o nome certo', () => {
     expect(run({ recipientKey: '21999990000' }, { pixHolderName: 'Ana Souza' }).ok).toBe(false);
@@ -143,6 +167,17 @@ describe('ferramentas do robô', () => {
     expect(mockPrisma.booking.findMany.mock.calls[0][0].where).toMatchObject({ tenantId: 't1', OR: [{ conversationId: 'cv1' }, { contactId: 'ct1' }] });
     expect(svc.updateBooking).not.toHaveBeenCalled();
     expect(svc.cancelBooking).not.toHaveBeenCalled();
+  });
+
+  it('explica o problema do comprovante e a recusa; um novo substitui a recusa anterior', async () => {
+    const withReceipts = async (receipts: object[]) => {
+      mockPrisma.booking.findMany.mockResolvedValue([{ ...booking, receipts }]);
+      return (await buildBookingToolkit('t1', conv))!.instructions;
+    };
+    const refused = { status: 'REJECTED', reason: 'O Pix não caiu na conta.' };
+    expect(await withReceipts([{ status: 'REVIEW', reason: 'O Pix parece agendado ou não concluído.' }])).toContain('Problema encontrado: O Pix parece agendado');
+    expect(await withReceipts([refused])).toContain('RECUSADO. Motivo: O Pix não caiu na conta.');
+    expect(await withReceipts([{ status: 'REVIEW', reason: STAFF_ONLY_REASONS.noPixKey }, refused])).not.toMatch(/RECUSADO\.|Problema encontrado|não está cadastrada/);
   });
 
   it('não existe ferramenta para marcar como pago', async () => {

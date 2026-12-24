@@ -4,23 +4,31 @@ import { toast } from 'sonner';
 import { getErrorMessage } from '../../lib/errors';
 import { brl, moneyText, parseMoney, post, shortDay, upload, type Booking, type Receipt } from '../../lib/bookings';
 import { mediaSrc } from '../chat/ChatParts';
-import { BigButton, BigDialog, BigInput } from './Big';
+import { BigArea, BigButton, BigDialog, BigInput } from './Big';
 
 const LABEL: Record<Receipt['status'], string> = {
   AUTO_OK: 'Conferido pelo robô', APPROVED: 'Conferido por você', REVIEW: 'Falta conferir', REJECTED: 'Não vale',
 };
 
-function ReceiptItem({ r, bookings, onSaved }: { r: Receipt; bookings?: Booking[]; onSaved: () => void }) {
+const REASONS = ['O Pix não caiu na conta.', 'O Pix foi para outra conta.', 'O Pix está agendado e ainda não foi pago.', 'A imagem não dá para ler.'];
+
+function ReceiptItem({ r, missing, bookings, onSaved }: { r: Receipt; missing: number; bookings?: Booking[]; onSaved: () => void }) {
   const [amount, setAmount] = useState(moneyText(r.amount ?? 0));
   const [bookingId, setBookingId] = useState('');
   const [busy, setBusy] = useState(false);
+  const [refusing, setRefusing] = useState(false);
+  const [reason, setReason] = useState(r.customerReason);
+  const [notify, setNotify] = useState(r.canNotify);
   const src = mediaSrc(r.mediaUrl);
 
   async function review(accept: boolean) {
     setBusy(true);
     try {
-      await post(`/receipts/${r.id}/review`, { accept, ...(accept ? { amount: parseMoney(amount) } : {}), ...(bookingId ? { bookingId } : {}) });
-      toast.success(accept ? 'Pagamento anotado' : 'Comprovante recusado');
+      const { notified } = await post<{ notified: boolean }>(`/receipts/${r.id}/review`, {
+        accept, ...(accept ? { amount: parseMoney(amount) } : { reason: reason.trim(), notify }), ...(bookingId ? { bookingId } : {}),
+      });
+      if (!accept && notify && !notified) toast.warning('Comprovante recusado, mas não consegui avisar o cliente. Fale com ele pela conversa.');
+      else toast.success(accept ? 'Pagamento anotado' : notified ? 'Recusado. O robô vai explicar ao cliente.' : 'Comprovante recusado');
       onSaved();
     } catch (err) { toast.error(getErrorMessage(err)); } finally { setBusy(false); }
   }
@@ -38,7 +46,30 @@ function ReceiptItem({ r, bookings, onSaved }: { r: Receipt; bookings?: Booking[
         {r.payerName && <><dt>Quem pagou</dt><dd className="font-bold">{r.payerName}</dd></>}
         {r.recipientName && <><dt>Quem recebeu</dt><dd className="font-bold">{r.recipientName}</dd></>}
       </dl>
-      {r.status === 'REVIEW' && (
+      {r.status === 'REVIEW' && refusing && (
+        <div className="flex flex-col gap-4">
+          <p className="text-2xl font-extrabold">Por que não vale?</p>
+          <div className="grid gap-3">
+            {[...(r.amount != null && missing > 0 && r.amount !== missing ? [`O comprovante é de ${brl(r.amount)} e faltam ${brl(missing)}.`] : []), ...REASONS].map((t) => (
+              <BigButton key={t} aria-pressed={reason === t} className={reason === t ? 'bg-[#ffe199]' : ''} onClick={() => setReason(t)}>{t}</BigButton>
+            ))}
+          </div>
+          <BigArea rows={5} label="Motivo (pode mudar)" value={reason} onChange={(v) => setReason(v.slice(0, 300))} />
+          {r.canNotify
+            ? (
+              <label className="flex items-center gap-3 text-xl font-bold min-h-[56px]">
+                <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} className="w-8 h-8 accent-black shrink-0" />
+                O robô explica o motivo ao cliente no WhatsApp
+              </label>
+            )
+            : <p className="text-lg">Este comprovante não veio pelo WhatsApp. Avise o cliente por outro meio.</p>}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <BigButton tone="danger" disabled={busy || (notify && !reason.trim())} onClick={() => review(false)}>{notify ? 'Recusar e avisar' : 'Recusar'}</BigButton>
+            <BigButton disabled={busy} onClick={() => setRefusing(false)}>Voltar</BigButton>
+          </div>
+        </div>
+      )}
+      {r.status === 'REVIEW' && !refusing && (
         <>
           <p className="text-lg">Antes de aceitar, veja no banco se o dinheiro caiu.</p>
           {bookings && (
@@ -52,7 +83,7 @@ function ReceiptItem({ r, bookings, onSaved }: { r: Receipt; bookings?: Booking[
           <BigInput label="Valor que foi pago (R$)" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
           <div className="grid sm:grid-cols-2 gap-3">
             <BigButton tone="ok" disabled={busy || parseMoney(amount) <= 0 || (!!bookings && !bookingId)} onClick={() => review(true)}>Está certo</BigButton>
-            <BigButton tone="danger" disabled={busy} onClick={() => review(false)}>Não vale</BigButton>
+            <BigButton tone="danger" disabled={busy} onClick={() => setRefusing(true)}>Não vale</BigButton>
           </div>
         </>
       )}
@@ -82,7 +113,7 @@ export default function ReceiptDialog({ booking, loose, bookings, onClose, onSav
       <div className="flex flex-col gap-5">
         {booking && <p className="text-xl">Total {brl(booking.totalAmount)}. Já pagou <strong>{brl(booking.amountPaid)}</strong>.</p>}
         {list.length === 0 && <p className="text-xl">Nenhum comprovante ainda. Quando o cliente mandar pelo WhatsApp, ele aparece aqui.</p>}
-        {list.map((r) => <ReceiptItem key={`${r.id}-${r.status}`} r={r} bookings={booking ? undefined : bookings} onSaved={onSaved} />)}
+        {list.map((r) => <ReceiptItem key={`${r.id}-${r.status}`} r={r} missing={booking ? Math.round((booking.totalAmount - booking.amountPaid) * 100) / 100 : 0} bookings={booking ? undefined : bookings} onSaved={onSaved} />)}
         {booking && (
           <>
             <input ref={input} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ''; }} />

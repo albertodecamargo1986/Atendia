@@ -110,13 +110,16 @@ export interface ReceiptCheckInput {
 
 /** Confere o comprovante. Só devolve ok quando TODAS as condições batem. */
 export function checkReceipt(i: ReceiptCheckInput): { ok: boolean; reason: string } {
-  const no = (reason: string) => ({ ok: false, reason });
   const r = i.reading;
+  const cents = r.amount == null ? 0 : toCents(r.amount);
+  // Valor diferente do que falta entra sempre no motivo, junto com o outro problema
+  const amountNote = cents > 0 && i.remainingCents > 0 && cents !== i.remainingCents
+    ? ` O comprovante é de ${brl(fromCents(cents))} e faltam ${brl(fromCents(i.remainingCents))}.` : '';
+  const no = (reason: string) => ({ ok: false, reason: reason + amountNote });
   if (i.alreadyUsed) return no('Este comprovante já foi enviado antes.');
   if (!r.completed) return no('O Pix parece agendado ou não concluído.');
-  const cents = r.amount == null ? 0 : toCents(r.amount);
   if (cents <= 0) return no('Não consegui ler o valor.');
-  if (!i.pixKey && !i.pixHolderName) return no('A chave Pix da pousada não está cadastrada.');
+  if (!i.pixKey && !i.pixHolderName) return no(STAFF_ONLY_REASONS.noPixKey);
 
   const keyShown = !!r.recipientKey.trim();
   const keyOk = keyShown && pixKeyMatches(r.recipientKey, i.pixKey);
@@ -131,6 +134,40 @@ export function checkReceipt(i: ReceiptCheckInput): { ok: boolean; reason: strin
   if (r.paidAt > i.today) return no('A data do Pix está no futuro.');
   if (r.transactionId.replace(/[^a-z0-9]/gi, '').length < 8) return no('Não consegui ler o código da transação.');
   if (i.remainingCents <= 0) return no('A reserva já estava paga.');
-  if (cents > i.remainingCents) return no(`O valor (${brl(fromCents(cents))}) é maior que o que falta (${brl(fromCents(i.remainingCents))}).`);
+  if (cents > i.remainingCents) return no('O valor é maior do que o que falta pagar.');
   return { ok: true, reason: '' };
+}
+
+/** Motivos que só interessam à equipe: nunca vão para o cliente. */
+export const STAFF_ONLY_REASONS = {
+  noPixKey: 'A chave Pix da pousada não está cadastrada.',
+  noBooking: 'Não achei a reserva deste cliente.',
+  manyBookings: 'O cliente tem mais de uma reserva em aberto. Confira de qual é.',
+  unpaid: 'Pagamento desmarcado no painel. Confira de novo.',
+  attached: 'Anexado pelo painel. Confira o valor.',
+} as const;
+
+/** O que pode ser dito ao cliente sobre o problema do comprovante ('' = nada). */
+export function customerReason(reason: string): string {
+  let out = reason;
+  for (const r of Object.values(STAFF_ONLY_REASONS)) out = out.replace(r, '');
+  return out.trim();
+}
+
+/** Mensagem que o robô manda quando a equipe recusa o comprovante. */
+export function rejectionMessage(i: { guestName?: string; bookingNumber?: number; reason: string }): string {
+  const first = i.guestName?.trim().split(/\s+/)[0];
+  return `${first ? `Oi, ${first}!` : 'Oi!'} O comprovante que você enviou${i.bookingNumber ? ` para a reserva nº ${i.bookingNumber}` : ''} não pôde ser aceito.\n\n`
+    + `Motivo: ${i.reason.trim()}\n\nPode conferir e me mandar o comprovante certo por aqui? Se tiver alguma dúvida, é só escrever.`;
+}
+
+/**
+ * Primeira noite sem vaga no período (null = há vaga em todas). `stays` são as reservas ativas,
+ * inclusive as que ainda não têm quarto definido: elas também ocupam uma vaga.
+ */
+export function firstFullNight(stays: { checkInDate: Date; checkOutDate: Date }[], from: Date, to: Date, rooms: number): Date | null {
+  for (let d = from; d < to; d = addDays(d, 1)) {
+    if (stays.filter((s) => s.checkInDate <= d && s.checkOutDate > d).length >= rooms) return d;
+  }
+  return null;
 }

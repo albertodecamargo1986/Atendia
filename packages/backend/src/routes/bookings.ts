@@ -5,8 +5,10 @@ import path from 'path';
 import multer from 'multer';
 import { z } from 'zod';
 import * as svc from '../services/booking.service.js';
+import { reviewReceiptAndNotify } from '../services/receipt.service.js';
 import * as google from '../services/google-lodging.service.js';
 import prisma from '../lib/prisma.js';
+import { STAFF_ONLY_REASONS } from '../lib/booking-rules.js';
 import { authMiddleware, requireRole, requireTenantAdmin } from '../middlewares/auth.js';
 import { tenantMiddleware } from '../middlewares/tenant.js';
 import { asyncHandler } from '../middlewares/async-handler.js';
@@ -154,12 +156,12 @@ router.post('/:id/receipts', receiptUpload, asyncHandler(async (req, res) => {
   await prisma.bookingReceipt.create({
     data: {
       tenantId: tenant(req), bookingId: booking.id, mediaUrl: f.mediaUrl, mediaType: f.mediaType,
-      fileHash: crypto.createHash('sha256').update(f.buffer).digest('hex'), status: 'REVIEW', reason: 'Anexado pelo painel. Confira o valor.',
+      fileHash: crypto.createHash('sha256').update(f.buffer).digest('hex'), status: 'REVIEW', reason: STAFF_ONLY_REASONS.attached,
     },
   });
   svc.bookingChanged(tenant(req), booking.id);
   res.status(201).json(await svc.getBooking(tenant(req), booking.id));
 }));
-router.post('/receipts/:id/review', asyncHandler(async (req, res) => { res.json(await svc.reviewReceipt(tenant(req), req.params.id, req.body)); }));
+router.post('/receipts/:id/review', asyncHandler(async (req, res) => { res.json(await reviewReceiptAndNotify(tenant(req), req.params.id, req.body)); }));
 
 export default router;

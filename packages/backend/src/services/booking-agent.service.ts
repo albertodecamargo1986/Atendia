@@ -7,7 +7,7 @@
  */
 import type { AiToolkit } from './ai.service.js';
 import prisma from '../lib/prisma.js';
-import { addDays, brDay, brl, dayString, parseDay, todayString } from '../lib/booking-rules.js';
+import { addDays, brDay, brl, customerReason, dayString, parseDay, todayString } from '../lib/booking-rules.js';
 import {
   availableRooms, cancelBooking, createBooking, listMedia, listRooms, serializeBooking, updateBooking, type BookingView,
 } from './booking.service.js';
@@ -39,7 +39,12 @@ const details = {
 
 function statusText(b: BookingView): string {
   if (b.paymentStatus === 'PAID') return 'PAGA';
-  const review = b.receipts.some((r) => r.status === 'REVIEW') ? ' Há comprovante aguardando conferência do responsável.' : '';
+  // Só o comprovante mais recente importa: um novo substitui a recusa anterior
+  const last = b.receipts[0];
+  const why = last ? customerReason(last.reason) : '';
+  const review = last?.status === 'REJECTED' ? ` O último comprovante foi RECUSADO.${why ? ` Motivo: ${why}` : ''}`
+    : b.receipts.some((r) => r.status === 'REVIEW')
+      ? ` Há comprovante aguardando conferência do responsável.${last?.status === 'REVIEW' && why ? ` Problema encontrado: ${why}` : ''}` : '';
   const paid = b.amountPaid > 0 ? `recebido ${brl(b.amountPaid)}, faltam ${brl(b.totalAmount - b.amountPaid)}.` : `pagamento pendente de ${brl(b.totalAmount)}.`;
   return paid + review;
 }
@@ -61,7 +66,7 @@ export async function buildBookingToolkit(tenantId: string, conversation: Conver
         tenantId, status: 'ACTIVE', checkOutDate: { gte: parseDay(todayString())! },
         OR: [{ conversationId: conversation.id }, ...(conversation.contactId ? [{ contactId: conversation.contactId }] : [])],
       },
-      include: { room: { select: { id: true, name: true } }, receipts: { where: { status: { not: 'NOT_RECEIPT' } } } },
+      include: { room: { select: { id: true, name: true } }, receipts: { where: { status: { not: 'NOT_RECEIPT' } }, orderBy: { createdAt: 'desc' } } },
       orderBy: { checkInDate: 'asc' }, take: 10,
     });
     return rows.map(serializeBooking);
@@ -84,11 +89,14 @@ export async function buildBookingToolkit(tenantId: string, conversation: Conver
       settings.pixKey ? `Pagamento por Pix. Chave: ${settings.pixKey}${settings.pixHolderName ? ` (${settings.pixHolderName})` : ''}.` : 'A chave Pix ainda não foi cadastrada: diga que o responsável vai passar.',
       bookings.length ? `Reservas deste cliente:\n${bookings.map(describe).join('\n')}` : 'Este cliente ainda não tem reserva.',
       'Regras:',
-      '- Antes de dizer que há vaga, use consultar_quartos. Nunca invente vaga, preço ou desconto.',
+      '- Antes de dizer que há vaga, use sempre consultar_quartos, mesmo que já tenha consultado antes na conversa. Nunca invente vaga, preço ou desconto.',
+      '- Se não houver vaga ou o quarto estiver ocupado, diga isso, ofereça outro quarto livre ou outras datas e nunca prometa encaixe.',
       '- Para reservar, tenha o nome completo, os dias de entrada e saída e o quarto. Repita os dados e só crie depois que o cliente confirmar.',
       '- Só diga que reservou, alterou ou cancelou se a ferramenta confirmar. Se der erro, explique com suas palavras.',
       '- Depois de reservar, informe o total, a chave Pix e peça o comprovante aqui na conversa.',
       '- A situação do pagamento é só a que aparece acima. Se o cliente disser que pagou e não estiver PAGA, peça o comprovante ou diga que o responsável vai conferir. Nunca confirme por conta própria.',
+      '- Se aparecer um problema no comprovante ou ele foi recusado, explique o motivo com palavras simples e gentis, sem acusar, diga o valor certo quando for o caso e peça o comprovante correto. Se só estiver aguardando conferência, diga que o responsável também vai olhar.',
+      '- Se recebeu só parte do valor, diga quanto recebeu e quanto falta.',
       '- Nunca fale de outros hóspedes.',
     );
     tools.push(

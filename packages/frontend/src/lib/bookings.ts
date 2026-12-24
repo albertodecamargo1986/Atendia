@@ -4,6 +4,8 @@ export interface Receipt {
   id: string; bookingId: string | null; mediaUrl: string; mediaType: string; amount: number | null;
   recipientName: string; payerName: string; paidAt: string;
   status: 'AUTO_OK' | 'APPROVED' | 'REVIEW' | 'REJECTED'; reason: string; createdAt: string;
+  /** Motivo sugerido para o cliente; dá para avisar pela conversa do WhatsApp? */
+  customerReason: string; canNotify: boolean;
 }
 export interface Booking {
   id: string; number: number; room: { id: string; name: string } | null; ticketId?: string | null;

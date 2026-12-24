@@ -496,22 +496,34 @@ describe('boot e mesmo número em outra sessão', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 describe('envio humanizado', () => {
-  it('ordem: presenceSubscribe → composing → espera → paused → sendMessage (com id gerado por nós)', async () => {
+  it('ordem: online → digitando → espera → paused → sendMessage → offline (com id gerado por nós)', async () => {
     const sock = await start('send1');
     const p = wa.sendHumanized('send1', '5511@s.whatsapp.net', { kind: 'text', text: 'Olá, tudo bem?' });
     await vi.advanceTimersByTimeAsync(20_000);
     const res = await p;
     expect(res.skipped).toBe(false);
     const order = [
-      sock.presenceSubscribe.mock.invocationCallOrder[0],
       sock.sendPresenceUpdate.mock.invocationCallOrder[0],
+      sock.presenceSubscribe.mock.invocationCallOrder[0],
       sock.sendPresenceUpdate.mock.invocationCallOrder[1],
+      sock.sendPresenceUpdate.mock.invocationCallOrder[2],
       sock.sendMessage.mock.invocationCallOrder[0],
+      sock.sendPresenceUpdate.mock.invocationCallOrder[3],
     ];
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(sock.sendPresenceUpdate.mock.calls[0][0]).toBe('composing');
-    expect(sock.sendPresenceUpdate.mock.calls[1][0]).toBe('paused');
+    expect(sock.sendPresenceUpdate.mock.calls.map((c: any[]) => c[0])).toEqual(['available', 'composing', 'paused', 'unavailable']);
     expect(sock.sendMessage.mock.calls[0][2]).toEqual({ messageId: expect.stringMatching(/^GEN/) });
+  });
+
+  it('nota de voz: aparece "gravando áudio..." e volta a offline mesmo se o envio falhar', async () => {
+    const sock = await start('send-voz');
+    sock.sendMessage.mockRejectedValueOnce(new Error('falhou'));
+    const p = wa.sendHumanized('send-voz', '5511@s.whatsapp.net', { kind: 'audio', path: 'uploads/t/audio/x.ogg' }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await p;
+    const kinds = sock.sendPresenceUpdate.mock.calls.map((c: any[]) => c[0]);
+    expect(kinds.slice(0, 2)).toEqual(['available', 'recording']);
+    expect(kinds.at(-1)).toBe('unavailable');
   });
 
   it('visto antes de responder: lê a última mensagem do cliente', async () => {

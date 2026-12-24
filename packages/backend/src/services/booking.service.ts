@@ -5,7 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../lib/errors.js'
 import { getIO } from '../lib/socket.js';
 import { queueGoogleSync } from '../workers/lodging-queue.js';
 import {
-  MAX_NIGHTS, TIME_RE, addDays, brDay, dayString, fromCents, nightsBetween, parseDay, paymentStatusFor,
+  MAX_NIGHTS, STAFF_ONLY_REASONS, TIME_RE, addDays, brDay, customerReason, dayString, firstFullNight, fromCents, nightsBetween, parseDay, paymentStatusFor,
   toCents, todayString,
 } from '../lib/booking-rules.js';
 
@@ -63,6 +63,8 @@ export function serializeReceipt(r: Prisma.BookingReceiptGetPayload<object>) {
     id: r.id, bookingId: r.bookingId, mediaUrl: r.mediaUrl, mediaType: r.mediaType,
     amount: r.amount == null ? null : Number(r.amount), recipientName: r.recipientName, payerName: r.payerName,
     paidAt: r.paidAt, status: r.status, reason: r.reason, createdAt: r.createdAt,
+    // Sugestão de motivo para o cliente e se dá para avisar pela conversa
+    customerReason: customerReason(r.reason), canNotify: !!r.conversationId,
   };
 }
 
@@ -171,19 +173,52 @@ async function findClash(tx: Tx, tenantId: string, roomId: string, from: Date, t
   });
 }
 
+/** Troca de hóspedes no mesmo dia: um só pode entrar depois que o outro sair. */
+async function assertTurnover(tx: Tx, tenantId: string, room: { id: string; name: string }, s: {
+  from: Date; to: Date; inTime: string; outTime: string; exceptId?: string;
+}) {
+  const near = await tx.booking.findMany({
+    where: {
+      tenantId, roomId: room.id, status: 'ACTIVE', OR: [{ checkOutDate: s.from }, { checkInDate: s.to }],
+      ...(s.exceptId ? { id: { not: s.exceptId } } : {}),
+    },
+  });
+  for (const b of near) {
+    if (+b.checkOutDate === +s.from && b.checkOutTime > s.inTime) {
+      throw new ConflictError(`${room.name} só fica livre às ${b.checkOutTime} do dia ${brDay(s.from)}. Escolha uma entrada a partir desse horário.`);
+    }
+    if (+b.checkInDate === +s.to && b.checkInTime < s.outTime) {
+      throw new ConflictError(`${room.name} tem outra entrada às ${b.checkInTime} do dia ${brDay(s.to)}. A saída precisa ser até esse horário.`);
+    }
+  }
+}
+
+const occupying = (tenantId: string, from: Date, to: Date, exceptId?: string) => ({
+  tenantId, status: 'ACTIVE', checkInDate: { lt: to }, checkOutDate: { gt: from },
+  OR: [{ roomId: null }, { room: { isActive: true } }],
+  ...(exceptId ? { id: { not: exceptId } } : {}),
+} satisfies Prisma.BookingWhereInput);
+
+/** Nunca mais reservas do que quartos na mesma noite, contando as que estão sem quarto definido. */
+async function assertVacancy(tx: Tx, tenantId: string, from: Date, to: Date, exceptId?: string) {
+  const rooms = await tx.room.count({ where: { tenantId, isActive: true } });
+  if (rooms === 0) return;
+  const stays = await tx.booking.findMany({ where: occupying(tenantId, from, to, exceptId), select: { checkInDate: true, checkOutDate: true } });
+  const full = firstFullNight(stays, from, to, rooms);
+  if (full) throw new ConflictError(`Não há vaga na noite de ${brDay(full)}: todos os quartos já estão reservados, contando reservas sem quarto definido.`);
+}
+
 /** Quartos livres no período (a saída de um hóspede e a entrada de outro no mesmo dia não se chocam). */
 export async function availableRooms(tenantId: string, checkIn: string, checkOut: string, exceptBookingId?: string) {
   const { from, to, nights } = validateStay(checkIn, checkOut);
   const rooms = await listRooms(tenantId);
   const busy = await prisma.booking.findMany({
-    where: {
-      tenantId, status: 'ACTIVE', roomId: { not: null }, checkInDate: { lt: to }, checkOutDate: { gt: from },
-      ...(exceptBookingId ? { id: { not: exceptBookingId } } : {}),
-    },
-    select: { roomId: true },
+    where: occupying(tenantId, from, to, exceptBookingId),
+    select: { roomId: true, checkInDate: true, checkOutDate: true },
   });
   const taken = new Set(busy.map((b) => b.roomId));
-  return rooms.map((r) => ({ ...r, available: !taken.has(r.id), nights, total: fromCents(toCents(r.dailyRate) * nights) }));
+  const full = !!firstFullNight(busy, from, to, rooms.length);
+  return rooms.map((r) => ({ ...r, available: !full && !taken.has(r.id), nights, total: fromCents(toCents(r.dailyRate) * nights) }));
 }
 
 function validateStay(checkIn: string, checkOut: string) {
@@ -220,7 +255,11 @@ export async function createBooking(tenantId: string, input: unknown, origin: Bo
           && +clash.checkInDate === +from && +clash.checkOutDate === +to) return clash.id;
         throw clashError(room.name, clash, origin.actor);
       }
+      await assertTurnover(tx, tenantId, room, {
+        from, to, inTime: data.checkInTime ?? settings.defaultCheckIn, outTime: data.checkOutTime ?? settings.defaultCheckOut,
+      });
     }
+    await assertVacancy(tx, tenantId, from, to);
     const last = await tx.booking.aggregate({ where: { tenantId }, _max: { number: true } });
     const rateCents = toCents(data.dailyRate ?? room?.dailyRate ?? 0);
     const created = await tx.booking.create({
@@ -265,6 +304,14 @@ export async function updateBooking(tenantId: string, id: string, input: unknown
       const clash = await findClash(tx, tenantId, room.id, from, to, id);
       if (clash) throw clashError(room.name, clash, actor);
     }
+    const datesChanged = +from !== +cur.checkInDate || +to !== +cur.checkOutDate;
+    const inTime = data.checkInTime ?? cur.checkInTime;
+    const outTime = data.checkOutTime ?? cur.checkOutTime;
+    // Só confere de novo se algo mudou: corrigir um nome não pode esbarrar em reserva antiga
+    if (room && (roomChanged || datesChanged || inTime !== cur.checkInTime || outTime !== cur.checkOutTime)) {
+      await assertTurnover(tx, tenantId, room, { from, to, inTime, outTime, exceptId: id });
+    }
+    if (roomChanged || datesChanged) await assertVacancy(tx, tenantId, from, to, id);
     const rateCents = data.dailyRate !== undefined ? toCents(data.dailyRate)
       : roomChanged && room ? toCents(room.dailyRate) : toCents(cur.dailyRate);
     await tx.booking.update({
@@ -303,7 +350,11 @@ export async function restoreBooking(tenantId: string, id: string): Promise<Book
     if (cur.roomId && cur.room) {
       const clash = await findClash(tx, tenantId, cur.roomId, cur.checkInDate, cur.checkOutDate, id);
       if (clash) throw clashError(cur.room.name, clash, 'HUMAN');
+      await assertTurnover(tx, tenantId, cur.room, {
+        from: cur.checkInDate, to: cur.checkOutDate, inTime: cur.checkInTime, outTime: cur.checkOutTime, exceptId: id,
+      });
     }
+    if (cur.status !== 'ACTIVE') await assertVacancy(tx, tenantId, cur.checkInDate, cur.checkOutDate, id);
     await tx.booking.update({ where: { id }, data: { status: 'ACTIVE', updatedBy: 'HUMAN', calendarDirty: true } });
   });
   bookingChanged(tenantId, id);
@@ -376,7 +427,7 @@ export async function setPaid(tenantId: string, id: string, paid: boolean): Prom
       await tx.booking.update({ where: { id }, data: { manualPaid: 0 } });
       await tx.bookingReceipt.updateMany({
         where: { bookingId: id, status: { in: ['AUTO_OK', 'APPROVED'] } },
-        data: { status: 'REVIEW', reason: 'Pagamento desmarcado no painel. Confira de novo.' },
+        data: { status: 'REVIEW', reason: STAFF_ONLY_REASONS.unpaid },
       });
     }
     await recomputePayment(tx, id);
@@ -387,8 +438,10 @@ export async function setPaid(tenantId: string, id: string, paid: boolean): Prom
 
 /** Pessoa aceita ou recusa um comprovante (o valor pode ser corrigido e a reserva, escolhida). */
 export async function reviewReceipt(tenantId: string, receiptId: string, input: unknown) {
-  const data = z.object({ accept: z.boolean(), amount: money.optional(), bookingId: z.string().uuid().optional() }).parse(input);
-  const bookingId = await withTenantLock(tenantId, async (tx) => {
+  const data = z.object({
+    accept: z.boolean(), amount: money.optional(), bookingId: z.string().uuid().optional(), reason: z.string().trim().max(300).optional(),
+  }).parse(input);
+  const { target: bookingId, receipt } = await withTenantLock(tenantId, async (tx) => {
     const r = await tx.bookingReceipt.findFirst({ where: { id: receiptId, tenantId } });
     if (!r) throw new NotFoundError('Comprovante', receiptId);
     const target = data.bookingId ?? r.bookingId;
@@ -398,7 +451,7 @@ export async function reviewReceipt(tenantId: string, receiptId: string, input: 
     if (data.accept && toCents(amount) <= 0) throw new ValidationError('Escreva o valor que foi pago');
     await tx.bookingReceipt.update({
       where: { id: receiptId },
-      data: { status: data.accept ? 'APPROVED' : 'REJECTED', reason: '', bookingId: target, ...(data.accept ? { amount } : {}) },
+      data: { status: data.accept ? 'APPROVED' : 'REJECTED', reason: data.accept ? '' : data.reason || customerReason(r.reason), bookingId: target, ...(data.accept ? { amount } : {}) },
     });
     // Já estava marcada como paga à mão: o comprovante substitui essa parte (não soma duas vezes)
     if (data.accept && target && r.status !== 'APPROVED' && r.status !== 'AUTO_OK') {
@@ -408,10 +461,13 @@ export async function reviewReceipt(tenantId: string, receiptId: string, input: 
     }
     if (r.bookingId && r.bookingId !== target) await recomputePayment(tx, r.bookingId);
     if (target) await recomputePayment(tx, target);
-    return target;
+    return { target, receipt: r };
   });
   bookingChanged(tenantId, bookingId ?? undefined);
-  return bookingId ? getBooking(tenantId, bookingId) : null;
+  return {
+    booking: bookingId ? await getBooking(tenantId, bookingId) : null,
+    receipt: { conversationId: receipt.conversationId }, wasRejected: receipt.status === 'REJECTED',
+  };
 }
 
 // ─── Fotos e vídeos do robô ──────────────────────────────────────────────────

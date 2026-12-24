@@ -3,6 +3,7 @@ import {
   decideReconnect,
   reconnectBackoffMs,
   typingDelayMs,
+  recordingDelayMs,
   KeyedSerializer,
   MIN_GAP_BETWEEN_SENDS_MS,
   zonedParts,
@@ -82,6 +83,14 @@ describe('reconnectBackoffMs — exponencial com jitter e teto', () => {
     expect(reconnectBackoffMs(3, () => 0.5)).toBe(20000);
     expect(reconnectBackoffMs(10, () => 1)).toBe(360000); // teto 300 s · 1.2
     expect(reconnectBackoffMs(20, () => 0)).toBe(240000);
+  });
+});
+
+describe('recordingDelayMs — "gravando áudio..."', () => {
+  it('acompanha a duração do áudio, entre 3 s e 10 s', () => {
+    expect(recordingDelayMs(0, () => 0)).toBe(3000);
+    expect(recordingDelayMs(20_000, () => 0)).toBe(5000);
+    expect(recordingDelayMs(5_000_000, () => 1)).toBe(10_000);
   });
 });
 

@@ -9,9 +9,11 @@ import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 import { resolveUploadPath } from '../lib/uploads.js';
-import { checkReceipt, toCents, todayString, type ReceiptReading } from '../lib/booking-rules.js';
+import { STAFF_ONLY_REASONS, checkReceipt, rejectionMessage, toCents, todayString, type ReceiptReading } from '../lib/booking-rules.js';
 import { readJsonFromMedia } from './ai.service.js';
-import { bookingChanged, recomputePayment, withTenantLock } from './booking.service.js';
+import { bookingChanged, recomputePayment, reviewReceipt, withTenantLock } from './booking.service.js';
+import { queueAutomatedMessage, resolveConversationRoute } from './whatsapp.service.js';
+import { ValidationError } from '../lib/errors.js';
 
 const LOOKBACK_MS = 24 * 3600_000;
 const MAX_PER_RUN = 4;
@@ -135,13 +137,13 @@ export async function saveReceipt(i: {
       const sure = unpaid.length === 1 ? unpaid[0] : exact.length === 1 ? exact[0] : null;
       const target = sure ?? unpaid[0] ?? open[0] ?? null;
 
-      let check = { ok: false, reason: 'Não achei a reserva deste cliente.' };
+      let check: { ok: boolean; reason: string } = { ok: false, reason: STAFF_ONLY_REASONS.noBooking };
       if (target) {
         check = checkReceipt({
           reading: r, pixKey: i.pixKey, pixHolderName: i.pixHolderName, remainingCents: remaining(target),
           bookingCreatedDay: todayString(target.createdAt), today: todayString(), alreadyUsed: !!used,
         });
-        if (check.ok && !sure) check = { ok: false, reason: 'O cliente tem mais de uma reserva em aberto. Confira de qual é.' };
+        if (check.ok && !sure) check = { ok: false, reason: STAFF_ONLY_REASONS.manyBookings };
       }
       await tx.bookingReceipt.create({
         data: { ...base, bookingId: target?.id ?? null, status: check.ok ? 'AUTO_OK' : 'REVIEW', reason: check.reason },
@@ -154,5 +156,35 @@ export async function saveReceipt(i: {
     // Outra execução já registrou esta mensagem
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') return;
     throw err;
+  }
+}
+
+const reviewSchema = z.object({
+  accept: z.boolean(),
+  reason: z.string().trim().max(300, 'Motivo muito longo (até 300 letras)').default(''),
+  notify: z.boolean().default(false),
+}).passthrough();
+
+/**
+ * Decisão da equipe sobre o comprovante. Ao recusar com `notify`, o robô explica o motivo ao cliente
+ * na mesma conversa (fila normal, com as proteções contra banimento). Uma falha no aviso não desfaz a recusa.
+ */
+export async function reviewReceiptAndNotify(tenantId: string, receiptId: string, input: unknown) {
+  const { accept, reason, notify } = reviewSchema.parse(input);
+  if (!accept && notify && !reason) throw new ValidationError('Escreva o motivo para avisar o cliente');
+  const { booking, receipt, wasRejected } = await reviewReceipt(tenantId, receiptId, input);
+  // Clique repetido não manda a mensagem duas vezes
+  if (accept || !notify || wasRejected || !receipt.conversationId) return { booking, notified: false };
+  try {
+    const route = await resolveConversationRoute(tenantId, receipt.conversationId);
+    if (!route) return { booking, notified: false };
+    await queueAutomatedMessage({
+      tenantId, conversationId: receipt.conversationId, sessionId: route.sessionId, jid: route.jid, kind: 'receipt',
+      content: rejectionMessage({ guestName: booking?.guestName, bookingNumber: booking?.number, reason }),
+    });
+    return { booking, notified: true };
+  } catch (err) {
+    console.error('[Reservas] aviso de comprovante recusado falhou:', (err as Error)?.message);
+    return { booking, notified: false };
   }
 }

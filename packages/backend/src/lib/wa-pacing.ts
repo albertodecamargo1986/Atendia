@@ -150,6 +150,12 @@ export function typingDelayMs(textLength: number, random: () => number = Math.ra
   return Math.round(base + random() * 1500);
 }
 
+/** "Gravando áudio..." parecido com a duração da nota de voz (~4 KB por segundo), entre 3 s e 10 s. */
+export function recordingDelayMs(fileBytes: number, random: () => number = Math.random): number {
+  const base = Math.min(Math.max((fileBytes / 4000) * 1000, 3000), 9000);
+  return Math.round(base + random() * 1000);
+}
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 }

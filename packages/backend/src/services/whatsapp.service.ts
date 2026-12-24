@@ -9,6 +9,7 @@ import { uploadPathToUrl } from '../lib/uploads.js';
 import { getIO } from '../lib/socket.js';
 import { z } from 'zod';
 import fs from 'fs/promises';
+import { statSync } from 'fs';
 import path from 'path';
 import makeWASocket, {
   useMultiFileAuthState,
@@ -43,6 +44,7 @@ import {
   decideReconnect,
   reconnectBackoffMs,
   typingDelayMs,
+  recordingDelayMs,
   sleep,
   KeyedSerializer,
   MAX_RECONNECT_ATTEMPTS,
@@ -1630,6 +1632,15 @@ export async function sendHumanized(
   opts: { idempotencyKey?: string; typing?: boolean; automatic?: boolean } = {},
 ): Promise<{ skipped: boolean; id?: string }> {
   return sendSerializer.run(sessionId, async () => {
+    try {
+      return await sendNow();
+    } finally {
+      // Volta a ficar offline depois de cada envio (senão o celular para de notificar)
+      if (opts.typing !== false) void activeSockets.get(sessionId)?.sendPresenceUpdate('unavailable').catch(() => {});
+    }
+  });
+
+  async function sendNow(): Promise<{ skipped: boolean; id?: string }> {
     const sock = activeSockets.get(sessionId);
     if (!sock) throw new NotFoundError('Sessão WhatsApp', sessionId);
 
@@ -1648,10 +1659,17 @@ export async function sendHumanized(
     }
 
     if (opts.typing !== false) {
+      // O WhatsApp só mostra "digitando..." de quem está online; a conexão nasce offline
+      // (markOnlineOnConnect: false) para o celular continuar recebendo notificações
+      try { await sock.sendPresenceUpdate('available'); } catch { /* não crítico */ }
       try { await sock.presenceSubscribe(jid); } catch { /* não crítico */ }
       try { await sock.sendPresenceUpdate(payload.kind === 'audio' ? 'recording' : 'composing', jid); } catch { /* idem */ }
-      const len = payload.kind === 'text' ? payload.text.length : 80;
-      await sleep(typingDelayMs(len));
+      if (payload.kind === 'audio') {
+        const size = statSync(payload.path, { throwIfNoEntry: false })?.size ?? 0;
+        await sleep(recordingDelayMs(size));
+      } else {
+        await sleep(typingDelayMs(payload.kind === 'text' ? payload.text.length : 80));
+      }
       try { await sock.sendPresenceUpdate('paused', jid); } catch { /* idem */ }
     }
 
@@ -1691,7 +1709,7 @@ export async function sendHumanized(
       } catch { /* não crítico */ }
     }
     return { skipped: false, id };
-  });
+  }
 }
 
 /**
@@ -1922,7 +1940,7 @@ export async function queueAutomatedMessage(params: {
   sessionId: string;
   jid: string;
   content: string;
-  kind: 'greeting' | 'opt-out' | 'offhours';
+  kind: 'greeting' | 'opt-out' | 'offhours' | 'receipt';
 }) {
   const message = await prisma.message.create({
     data: {
