@@ -10,7 +10,7 @@ const { h } = vi.hoisted(() => {
   for (const k of ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'ELEVENLABS_API_KEY']) delete process.env[k];
   return { h: { keys: {} as Record<string, string>, create: vi.fn(), whisper: vi.fn(), speech: vi.fn(), clients: [] as any[], model: 'gemini-3.5-flash-lite' } };
 });
-vi.mock('openai', () => ({ default: vi.fn((o: any) => { h.clients.push(o); return { chat: { completions: { create: h.create } }, audio: { transcriptions: { create: h.whisper }, speech: { create: h.speech } } }; }) }));
+vi.mock('openai', () => ({ default: vi.fn((o: any) => { h.clients.push(o); return { chat: { completions: { create: h.create } }, audio: { transcriptions: { create: async (a: any) => { for await (const _ of a.file); return h.whisper(a); } }, speech: { create: h.speech } } }; }) }));
 vi.mock('../lib/uploads.js', async (orig) => ({ ...(await orig<object>()), tenantUploadDir: () => os.tmpdir() }));
 vi.mock('../services/knowledge.service.js', () => ({ getAgentContext: vi.fn(async () => '') }));
 vi.mock('../lib/prisma.js', () => ({
