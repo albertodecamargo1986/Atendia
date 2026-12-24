@@ -4,7 +4,7 @@ import { NotFoundError, LimitError, ForbiddenError, ValidationError } from '../l
 import { getConfig, getUploadRoot, getWhatsAppAuthDir } from '../config/index.js';
 import { sendEmail } from '../lib/email.js';
 import { isOverLimit } from '../lib/limits.js';
-import { isIgnoredJid, toWhatsAppJid } from '../lib/whatsapp-jid.js';
+import { isIgnoredJid, isLidJid, phoneFromJid, toWhatsAppJid } from '../lib/whatsapp-jid.js';
 import { uploadPathToUrl } from '../lib/uploads.js';
 import { getIO } from '../lib/socket.js';
 import { z } from 'zod';
@@ -124,13 +124,14 @@ const activeSockets = new Map<string, WASocket>();
 const manualStop = new Set<string>();
 const reconnectTimers = new Map<string, NodeJS.Timeout>();
 const stableTimers = new Map<string, NodeJS.Timeout>();
+/** Sockets ainda fechando, por sessão (a próxima conexão espera). */
+const closing = new Map<string, Promise<void>>();
+const SOCKET_CLOSE_WAIT_MS = 5_000;
 /** Trava de start por sessão: chamadas simultâneas reaproveitam a mesma promessa. */
 const starting = new Map<string, Promise<void>>();
 const reconnectAttempts = new Map<string, number>();
 /** 515 (restartRequired) já usado desde a última conexão aberta — evita loop. */
 const restartUsed = new Set<string>();
-/** 500 (badSession) já teve a sua única nova tentativa. */
-const badSessionRetried = new Set<string>();
 /** 405 (versão velha) já teve a sua única nova tentativa com versão recém-buscada. */
 const versionRetried = new Set<string>();
 /** Horários das quedas transitórias por sessão (janela de 1 h). */
@@ -208,7 +209,7 @@ export class SimpleCache implements CacheStore {
 }
 
 // ─── Versão do WhatsApp Web (cache 24 h + último valor bom no Redis) ────────
-// A versão embutida na 6.7.x fica velha e leva a 405 (client_too_old): sempre passamos `version`.
+// A versão embutida na biblioteca fica velha e leva a 405 (client_too_old): sempre passamos `version`.
 type WaVersion = [number, number, number];
 const VERSION_REDIS_KEY = 'wa:version:last-good';
 let versionCache: { version: WaVersion; expires: number } | null = null;
@@ -316,8 +317,11 @@ export async function restoreCredsIfCorrupted(authDir: string): Promise<'ok' | '
   let raw: string;
   try {
     raw = await fs.readFile(path.join(authDir, CREDS_FILE), 'utf8');
-  } catch {
-    return 'missing';
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') return 'missing';
+    // O Baileys 7 grava em 2 passos (creds.json → .bak, .tmp → creds.json): uma queda entre eles
+    // deixa só o .bak — restaura abaixo em vez de pedir um QR novo
+    raw = '';
   }
   if (isValidJson(raw)) return 'ok';
   try {
@@ -326,10 +330,10 @@ export async function restoreCredsIfCorrupted(authDir: string): Promise<'ok' | '
     const tmp = path.join(authDir, `${CREDS_FILE}.tmp`);
     await fs.writeFile(tmp, bak, { mode: 0o600 });
     await fs.rename(tmp, path.join(authDir, CREDS_FILE));
-    console.warn(`[WhatsApp] creds.json corrompido em ${authDir}: restaurado do backup`);
+    console.warn(`[WhatsApp] creds.json ausente ou corrompido em ${authDir}: restaurado do backup`);
     return 'restored';
   } catch {
-    return 'corrupted';
+    return raw ? 'corrupted' : 'missing';
   }
 }
 
@@ -359,7 +363,7 @@ export async function shutdownAllSessions(waitMs = 1_500) {
       if (ev === 'creds.update') continue; // a última atualização ainda pode ser gravada
       try { sock.ev.removeAllListeners(ev); } catch { /* ignora */ }
     }
-    try { sock.end(undefined); } catch { /* ignora */ }
+    endSocket(sessionId, sock);
   }
   for (const t of reconnectTimers.values()) clearTimeout(t);
   reconnectTimers.clear();
@@ -395,6 +399,20 @@ function clearTimer(map: Map<string, NodeJS.Timeout>, sessionId: string) {
   map.delete(sessionId);
 }
 
+/**
+ * Encerra o socket. No Baileys 7 end() é assíncrono (espera o WebSocket fechar): guarda a promessa
+ * para a próxima conexão da MESMA sessão só abrir depois (duas abertas = 440).
+ */
+function endSocket(sessionId: string, sock: WASocket) {
+  const p = withTimeout(
+    (async () => { await sock.end(undefined); })(), SOCKET_CLOSE_WAIT_MS, 'Tempo esgotado ao fechar o socket',
+  ).catch(() => { /* já fechado ou sem resposta: segue */ });
+  closing.set(sessionId, p);
+  void p.then(() => {
+    if (closing.get(sessionId) === p) closing.delete(sessionId);
+  });
+}
+
 /** Desliga o socket atual da sessão SEM disparar reconexão (remove os listeners antes). */
 function teardownSocket(sessionId: string) {
   clearTimer(stableTimers, sessionId);
@@ -404,7 +422,7 @@ function teardownSocket(sessionId: string) {
   for (const ev of SOCKET_EVENTS) {
     try { sock.ev.removeAllListeners(ev); } catch { /* ignora */ }
   }
-  try { sock.end(undefined); } catch { /* ignora */ }
+  endSocket(sessionId, sock);
 }
 
 /** Parada intencional: marca manualStop, cancela reconexões pendentes e encerra o socket. */
@@ -415,7 +433,6 @@ function stopSession(sessionId: string) {
   longRetry.delete(sessionId);
   reconnectAttempts.delete(sessionId);
   restartUsed.delete(sessionId);
-  badSessionRetried.delete(sessionId);
   versionRetried.delete(sessionId);
   teardownSocket(sessionId);
 }
@@ -584,6 +601,7 @@ async function doStartSession(
   teardownSocket(sessionId);
 
   try {
+    await closing.get(sessionId);
     await ensureAuthDir(authDir);
     await restoreCredsIfCorrupted(authDir);
     // Depois de um 405 (versão velha), busca a versão atual de novo
@@ -605,7 +623,6 @@ async function doStartSession(
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, baileysLogger),
       },
-      printQRInTerminal: false,
       logger: baileysLogger,
       // Assinatura de um navegador comum (não um nome de produto)
       browser: Browsers.ubuntu('Chrome'),
@@ -622,7 +639,8 @@ async function doStartSession(
       shouldIgnoreJid: (jid: string) => isIgnoredJid(jid),
       // Reenvio de mensagens que o destinatário não conseguiu decifrar
       getMessage: async (key) => {
-        if (!key?.id) return undefined;
+        // Só guardamos o que NÓS enviamos: nunca responder com isso a uma chave de mensagem recebida
+        if (!key?.id || key.fromMe === false) return undefined;
         try {
           const raw = await getSentMessage(sessionId, key.id);
           return raw ? proto.Message.decode(Buffer.from(raw, 'base64')) : undefined;
@@ -652,7 +670,7 @@ async function doStartSession(
       handleMessagesUpsert(ctx, m).catch((err) =>
         console.error(`[WhatsApp:${sessionId}] erro em messages.upsert:`, err?.message));
     });
-    // Acks de erro dos envios (463 = restrição temporária na 6.7.x chega aqui)
+    // Acks de erro dos envios (463 = restrição temporária chega aqui)
     sock.ev.on('messages.update', (updates) => {
       handleMessageUpdates(ctx, updates).catch((err) =>
         console.error(`[WhatsApp:${sessionId}] erro em messages.update:`, err?.message));
@@ -748,6 +766,16 @@ async function handleConnectionUpdate(ctx: SessionCtx, update: any) {
     emitToTenant(tenantId, 'whatsapp:qr', { sessionId: dbSessionId, baileysSessionId: sessionId, qr });
   }
 
+  // Aviso do próprio WhatsApp de que o número está limitado: pausa antes de qualquer envio falhar
+  if (update.reachoutTimeLock?.isActive) {
+    const ends = update.reachoutTimeLock.timeEnforcementEnds;
+    const endsMs = ends ? new Date(ends).getTime() : NaN;
+    const min = Date.now() + RESTRICTION_PAUSE_MS;
+    await restrictSession(tenantId, dbSessionId, sessionId, '463', {
+      until: new Date(endsMs > min ? endsMs : min),
+    });
+  }
+
   if (connection === 'close') {
     activeSockets.delete(sessionId);
     clearTimer(stableTimers, sessionId);
@@ -766,7 +794,6 @@ async function handleConnectionUpdate(ctx: SessionCtx, update: any) {
     const recentDisconnects = preview.action === 'backoff' ? recordDisconnect(history) : history.length;
     let decision: ReconnectDecision = decideReconnect(code, {
       registered,
-      badSessionRetried: badSessionRetried.has(sessionId),
       versionRetried: versionRetried.has(sessionId),
       recentDisconnects,
     });
@@ -781,7 +808,6 @@ async function handleConnectionUpdate(ctx: SessionCtx, update: any) {
 
   if (connection === 'open') {
     restartUsed.delete(sessionId);
-    badSessionRetried.delete(sessionId);
     versionRetried.delete(sessionId);
     // A contagem de tentativas só zera depois de 60 s estável
     clearTimer(stableTimers, sessionId);
@@ -839,9 +865,6 @@ async function applyDisconnectDecision(ctx: SessionCtx, decision: ReconnectDecis
     if (decision.action === 'restart') {
       restartUsed.add(sessionId);
       delay = RESTART_REQUIRED_DELAY_MS;
-    } else if (decision.action === 'retry_once') {
-      badSessionRetried.add(sessionId);
-      delay = reconnectBackoffMs(1);
     } else if (decision.action === 'version_outdated') {
       versionRetried.add(sessionId);
       versionCache = null;
@@ -877,7 +900,6 @@ async function applyDisconnectDecision(ctx: SessionCtx, decision: ReconnectDecis
   // Sem reconexão automática
   reconnectAttempts.delete(sessionId);
   restartUsed.delete(sessionId);
-  badSessionRetried.delete(sessionId);
   versionRetried.delete(sessionId);
   disconnectHistory.delete(sessionId);
   await prisma.whatsAppSession.update({
@@ -953,15 +975,31 @@ export const APPEND_FRESH_SEC = 180;
 /** Mensagem antiga sem resposta: marca "aguardando humano" se tiver até 24 h. */
 const AWAITING_HUMAN_MAX_AGE_SEC = 24 * 3600;
 
-/** Telefone/LID do remetente: com @lid sem senderPn, tenta o contato já conhecido por esse LID. */
-async function resolveContactIdentity(tenantId: string, msg: any) {
+/** Telefone de um @lid pelo mapa LID→telefone que o Baileys mantém (null se desconhecido). */
+async function phoneForLid(sock: WASocket | undefined, lid: string): Promise<string | null> {
+  try {
+    return phoneFromJid(await sock?.signalRepository?.lidMapping?.getPNForLID(lid));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Telefone/LID do contato. Com @lid sem telefone na mensagem: mapa do Baileys e, por último, o
+ * contato já conhecido por esse LID.
+ */
+async function resolveContactIdentity(tenantId: string, msg: any, sock?: WASocket) {
   const sender = resolveSender(msg);
-  let phone = sender.phone;
+  // Em mensagem nossa (enviada pelo celular) o telefone alternativo pode ser o do PRÓPRIO número
+  const own = msg.key?.fromMe ? phoneFromJid(sock?.user?.id) : null;
+  let phone = own && sender.lid && sender.phone === own ? null : sender.phone;
+  if (!phone && sender.lid) phone = await phoneForLid(sock, sender.lid);
+  if (phone && sender.lid) return { phone, lid: sender.lid, replyJid: toWhatsAppJid(phone) };
   if (!phone && sender.lid) {
     const known = await prisma.contact.findFirst({ where: { tenantId, lid: sender.lid }, select: { phone: true } });
     phone = known?.phone || sender.lid.split('@')[0].split(':')[0];
   }
-  return { phone: phone || '', lid: sender.lid, replyJid: sender.replyJid };
+  return { phone: phone || '', lid: sender.lid, replyJid: sender.lid ?? sender.replyJid };
 }
 
 const CONVERSATION_OPEN_STATUSES = ['ACTIVE', 'PENDING', 'HUMAN_TAKEOVER'] as const;
@@ -1083,7 +1121,7 @@ async function processIncomingMessage(ctx: SessionCtx, msg: any, nowMs: number, 
       source === 'notify' ? isFreshMessage(msg, nowMs)
       : source === 'append' ? isFreshMessage(msg, nowMs, APPEND_FRESH_SEC)
       : false;
-    const identity = await resolveContactIdentity(tenantId, msg);
+    const identity = await resolveContactIdentity(tenantId, msg, sock);
     if (!identity.phone) return;
 
     // "Visto" só quando formos responder (antes do envio, no serializador)
@@ -1309,7 +1347,7 @@ async function processOwnPhoneMessage(ctx: SessionCtx, msg: any, nowMs: number) 
 
     const text = extractMessageText(msg);
     if (!text) return;
-    const identity = await resolveContactIdentity(tenantId, msg);
+    const identity = await resolveContactIdentity(tenantId, msg, ctx.sock);
     if (!identity.phone) return;
 
     const conversation = await prisma.conversation.findFirst({
@@ -1671,7 +1709,13 @@ export async function sendCampaignText(
   try {
     const [result] = (await sock.onWhatsApp(candidate)) || [];
     if (!result?.exists) return { exists: false };
-    jid = result.jid || candidate;
+    // O Baileys 7 pode devolver o @lid: volta para o telefone (mesma conversa e mesmo "visto")
+    if (isLidJid(result.jid)) {
+      const pn = await phoneForLid(sock, result.jid);
+      jid = pn ? toWhatsAppJid(pn) : result.jid;
+    } else {
+      jid = result.jid || candidate;
+    }
   } catch (err: any) {
     throw new Error(`Não foi possível verificar o número: ${err?.message || 'erro'}`);
   }

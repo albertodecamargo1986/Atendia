@@ -3,7 +3,7 @@
  * restrição, opt-out, elegibilidade por número, kill-switch e cota (tier da Meta). Ritmo curto
  * (sem pausas de 10–20 min). O número de QR Code continua no caminho antigo (sendCampaignText).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 import { createFakeRedis } from './helpers/fake-redis.js';
 
 const { h, mockPrisma, mocks } = vi.hoisted(() => ({
@@ -128,6 +128,8 @@ describe('campanha pelo número oficial', () => {
   });
 
   it('número restrito (ex.: 131048 da Meta): espera o fim da pausa', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: MONDAY_10H }); // a pausa expira pelo relógio real
+    onTestFinished(() => { vi.useRealTimers(); });
     await markSessionRestricted('wacloud1', new Date(MONDAY_10H.getTime() + 3600_000));
     expect(await processCampaignTick(tick, deps(MONDAY_10H))).toMatchObject({ rescheduled: 'restricted' });
     expect(mocks.sendCloudCampaignTemplate).not.toHaveBeenCalled();

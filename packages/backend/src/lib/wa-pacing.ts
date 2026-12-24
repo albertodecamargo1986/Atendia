@@ -2,14 +2,14 @@
  * Regras de ritmo e de reconexão do WhatsApp (funções puras — testáveis sem Baileys).
  *
  * Objetivo nº 1: o número do cliente NÃO pode parecer um robô para o WhatsApp.
- *  - reconexão com backoff + jitter, sem loop em erros definitivos (401/403/440/500/411);
+ *  - reconexão com backoff + jitter, sem loop em erros definitivos (401/403/440/411);
  *  - um envio por vez por número, com "digitando..." proporcional ao texto;
  *  - campanhas lentas (25–60 s entre envios, pausas longas), com cota diária e janela comercial.
  */
 
 // ─── Reconexão (DisconnectReason do Baileys) ────────────────────────────────
 
-/** Códigos de desconexão do Baileys 6.7.x (DisconnectReason). */
+/** Códigos de desconexão do Baileys 7 (DisconnectReason). */
 export const WA_DISCONNECT = {
   connectionClosed: 428,
   connectionLost: 408,
@@ -32,10 +32,8 @@ export type ReconnectAction =
   | 'replaced'
   /** 403: número bloqueado/banido — BANNED, para tudo e avisa o painel. */
   | 'banned'
-  /** 500 (2ª vez seguida) / 411: sessão corrompida — apaga credenciais, pede novo QR, sem loop. */
+  /** 411: sessão inválida — apaga credenciais, pede novo QR, sem loop. */
   | 'reset'
-  /** 500 (1ª vez): tenta reconectar UMA vez antes de apagar as credenciais. */
-  | 'retry_once'
   /** 405: versão do WhatsApp Web velha — busca a versão atual e tenta 1x; se repetir, para. */
   | 'version_outdated'
   /** Quedas demais em 1 h (ex.: 428 em ciclo) — para e pede atenção. */
@@ -67,8 +65,6 @@ export function decideReconnect(
   code: number | undefined,
   opts: {
     registered?: boolean;
-    /** Já houve um 500 seguido de tentativa sem chegar a conectar. */
-    badSessionRetried?: boolean;
     /** Já houve um 405 seguido de tentativa com versão nova sem chegar a conectar. */
     versionRetried?: boolean;
     /** Quedas "transitórias" na última hora (incluindo esta). */
@@ -86,11 +82,6 @@ export function decideReconnect(
       };
     case WA_DISCONNECT.forbidden:
       return { action: 'banned', reconnect: false, clearCreds: false, status: 'BANNED', reason: 'BANNED' };
-    case WA_DISCONNECT.badSession:
-      if (!opts.badSessionRetried) {
-        return { action: 'retry_once', reconnect: true, clearCreds: false, status: 'CONNECTING' };
-      }
-      return { action: 'reset', reconnect: false, clearCreds: true, status: 'DISCONNECTED', reason: 'NEW_QR_REQUIRED' };
     case WA_DISCONNECT.multideviceMismatch:
       return { action: 'reset', reconnect: false, clearCreds: true, status: 'DISCONNECTED', reason: 'NEW_QR_REQUIRED' };
     case WA_DISCONNECT.clientTooOld:
@@ -100,6 +91,8 @@ export function decideReconnect(
       return { action: 'version_outdated', reconnect: false, clearCreds: false, status: 'DISCONNECTED', reason: 'CLIENT_TOO_OLD' };
     case WA_DISCONNECT.restartRequired:
       return { action: 'restart', reconnect: true, clearCreds: false, status: 'CONNECTING' };
+    // 500 (badSession) cai aqui: é erro interno do WhatsApp, não credencial inválida. Apagar o login
+    // obrigaria um pareamento novo à toa; o backoff e o teto de quedas por hora evitam o loop.
     default:
       if (!registered) {
         return { action: 'qr_expired', reconnect: false, clearCreds: false, status: 'DISCONNECTED', reason: 'QR_EXPIRED' };

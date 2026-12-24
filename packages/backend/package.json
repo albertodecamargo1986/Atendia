@@ -2,6 +2,7 @@
   "name": "backend",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "main": "dist/index.js",
   "engines": {
     "node": ">=22"
@@ -29,7 +30,7 @@
     "@bull-board/express": "^5.19.0",
     "@hapi/boom": "^10.0.1",
     "@prisma/client": "^5.14.0",
-    "@whiskeysockets/baileys": "6.7.24",
+    "@whiskeysockets/baileys": "7.3.0",
     "bcryptjs": "^2.4.3",
     "bullmq": "^5.7.0",
     "cookie-parser": "^1.4.7",

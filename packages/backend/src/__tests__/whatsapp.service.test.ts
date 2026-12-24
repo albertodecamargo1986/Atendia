@@ -51,6 +51,7 @@ function createFakeSock() {
     })),
     onWhatsApp: vi.fn(async (jid: string) => [{ jid, exists: true }]),
     updateMediaMessage: vi.fn(),
+    signalRepository: { lidMapping: { getPNForLID: vi.fn(async () => null) } },
   };
   return sock;
 }
@@ -240,6 +241,32 @@ describe('socket único — sem fantasmas', () => {
     expect(makeWASocket).toHaveBeenCalledTimes(1);
   });
 
+  it('Baileys 7: end() assíncrono — o socket novo só abre depois que o antigo fechou', async () => {
+    const old = await start('sess-fim');
+    let finish!: () => void;
+    old.end.mockImplementation(() => new Promise<void>((r) => { finish = r; }));
+    const next = start('sess-fim');
+    await flush();
+    expect(old.end).toHaveBeenCalledTimes(1);
+    expect(makeWASocket).toHaveBeenCalledTimes(1);
+    finish();
+    await next;
+    expect(makeWASocket).toHaveBeenCalledTimes(2);
+  });
+
+  it('Baileys 7: end() que nunca termina ou falha não trava a sessão', async () => {
+    const old = await start('sess-preso');
+    old.end.mockImplementation(() => new Promise<void>(() => {}));
+    const next = start('sess-preso');
+    await flush();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const second = await next;
+    expect(makeWASocket).toHaveBeenCalledTimes(2);
+    second.end.mockRejectedValue(new Error('falhou ao fechar'));
+    await start('sess-preso');
+    expect(makeWASocket).toHaveBeenCalledTimes(3);
+  });
+
   it('disconnect: encerra, não reconecta e não deixa timer de reconexão', async () => {
     const sock = await start('sess-D');
     mockPrisma.whatsAppSession.findFirst.mockResolvedValue({ id: 'db-sess-D', sessionId: 'sess-D', tenantId: TENANT });
@@ -290,6 +317,20 @@ describe('reação a cada código de desconexão', () => {
     expect(statusUpdates()).toContain('DISCONNECTED');
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(makeWASocket).toHaveBeenCalledTimes(1);
+  });
+
+  it('500 repetido: reconecta com calma e NUNCA apaga o login (sem QR novo à toa)', async () => {
+    const dir = writeCreds('c500');
+    await start('c500');
+    for (let i = 0; i < 2; i++) {
+      const before = sockets();
+      close(h.sockets.at(-1), 500);
+      await waitUntil(() => wa.getConnectionDebugState().reconnectTimers.includes('c500'));
+      expect(wa.getConnectionDebugState().reconnectTimers).toContain('c500');
+      await vi.advanceTimersByTimeAsync(20_000);
+      await waitUntil(() => sockets() > before);
+    }
+    expect(fs.existsSync(path.join(dir, 'creds.json'))).toBe(true);
   });
 
   it('440: conectado em outro lugar — não reconecta', async () => {
@@ -380,6 +421,16 @@ describe('versão do WhatsApp Web', () => {
     expect(typeof cfg.getMessage).toBe('function');
     for (const jid of ['123@g.us', 'status@broadcast', '1@newsletter', '1@broadcast']) expect(cfg.shouldIgnoreJid(jid)).toBe(true);
     expect(cfg.shouldIgnoreJid('5511988887777@s.whatsapp.net')).toBe(false);
+  });
+
+  it('getMessage: devolve só o que NÓS enviamos, nunca para chave de mensagem recebida', async () => {
+    await start('gm');
+    const p = wa.sendHumanized('gm', '5511988887777@s.whatsapp.net', { kind: 'text', text: 'oi' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    const { id } = await p;
+    const { getMessage } = (makeWASocket as any).mock.calls[0][0];
+    expect((await getMessage({ id, fromMe: true }))?.conversation).toBe('ok');
+    expect(await getMessage({ id, fromMe: false })).toBeUndefined();
   });
 
   it('busca falhou: usa o último valor bom (Redis) e loga aviso — não cai calado na embutida', async () => {
@@ -539,6 +590,19 @@ describe('envio humanizado', () => {
     expect(await wa.sendCampaignText('camp1', '5511000', 'oi', 'k1')).toEqual({ exists: false });
     expect(sock.sendMessage).not.toHaveBeenCalled();
   });
+
+  it('campanha: onWhatsApp devolvendo @lid (Baileys 7) → envia para o telefone; sem mapa, para o @lid', async () => {
+    const sock = await start('camp2');
+    sock.onWhatsApp.mockResolvedValue([{ jid: '777@lid', exists: true }]);
+    sock.signalRepository.lidMapping.getPNForLID.mockResolvedValueOnce('551188887777:0@s.whatsapp.net');
+    const a = wa.sendCampaignText('camp2', '5511988887777', 'oi', 'lid1');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await a).jid).toBe('551188887777@s.whatsapp.net');
+    const b = wa.sendCampaignText('camp2', '5511988887777', 'oi', 'lid2');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await b).jid).toBe('777@lid');
+    expect(sock.sendMessage.mock.calls.map((c: any[]) => c[0])).toEqual(['551188887777@s.whatsapp.net', '777@lid']);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -570,6 +634,27 @@ describe('restrição temporária (463) → pausa automações por 24 h', () => 
     const later = wa.sendHumanized('r463', 'a@s.whatsapp.net', { kind: 'text', text: 'IA' }, { automatic: true });
     await vi.advanceTimersByTimeAsync(20_000);
     expect((await later).skipped).toBe(false);
+  });
+
+  it('aviso de limite do próprio WhatsApp (reachoutTimeLock) pausa antes de qualquer envio falhar', async () => {
+    const sock = await start('rlock');
+    sock.ev.emit('connection.update', { reachoutTimeLock: { isActive: false } });
+    await flush();
+    expect(h.emitted.some((e) => e.event === 'whatsapp:restricted')).toBe(false);
+    const ends = new Date(Date.now() + 72 * 3600_000);
+    sock.ev.emit('connection.update', { reachoutTimeLock: { isActive: true, timeEnforcementEnds: ends } });
+    await flush();
+    expect(h.emitted.find((e) => e.event === 'whatsapp:restricted')?.payload).toMatchObject({ code: '463', restrictedUntil: ends });
+    await expect(wa.sendCampaignText('rlock', '5511988887777', 'promo', 'k3')).rejects.toBeInstanceOf(wa.SessionRestrictedError);
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('aviso de limite sem data (ou curta): pausa mínima de 24 h', async () => {
+    const sock = await start('rlock2');
+    sock.ev.emit('connection.update', { reachoutTimeLock: { isActive: true, timeEnforcementEnds: new Date(Date.now() + 60_000) } });
+    await flush();
+    const until = h.emitted.find((e) => e.event === 'whatsapp:restricted')?.payload.restrictedUntil;
+    expect(until.getTime()).toBe(Date.now() + 24 * 3600_000);
   });
 
   it('3 erros de envio seguidos (sem 463) também pausam', async () => {
@@ -736,6 +821,21 @@ describe('mensagem recebida → fluxo', () => {
     expect(mocks.findOrCreateContact).toHaveBeenCalledWith(TENANT, '5511977776666', 'Lia', undefined, false, '99887766@lid');
   });
 
+  it('LID (Baileys 7): remoteJidAlt; sem ele, o mapa LID→telefone do Baileys', async () => {
+    setupIncoming();
+    const lidMsg = (id: string, alt?: string) => ({
+      key: { remoteJid: '99887766@lid', remoteJidAlt: alt, fromMe: false, id },
+      message: { conversation: 'oi' }, pushName: 'Lia', messageTimestamp: Math.floor(Date.now() / 1000),
+    });
+    await wa.handleIncomingMessage(ctxIn(), lidMsg('L7a', '5511977776666@s.whatsapp.net'));
+    const ctx = ctxIn();
+    ctx.sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue('5511977776666:0@s.whatsapp.net');
+    await wa.handleIncomingMessage(ctx, lidMsg('L7b'));
+    expect(mocks.findOrCreateContact.mock.calls.map((c: any[]) => c[1])).toEqual(['5511977776666', '5511977776666']);
+    const jids = mockPrisma.message.create.mock.calls.map((c: any[]) => c[0].data).filter((d: any) => d.role === 'USER').map((d: any) => d.metadata.jid);
+    expect(jids).toEqual(['5511977776666@s.whatsapp.net', '5511977776666@s.whatsapp.net']);
+  });
+
   it('grupos e status nunca entram', async () => {
     setupIncoming();
     await wa.handleIncomingMessage(ctxIn(), { ...incoming('GR1', 'oi'), key: { remoteJid: '123-456@g.us', id: 'GR1' } });
@@ -765,6 +865,19 @@ describe('mensagem enviada pelo celular do atendente', () => {
     expect(created[0]).toMatchObject({ role: 'ASSISTANT', content: 'Oi, aqui é a Ana', metadata: expect.objectContaining({ fromPhone: true }) });
     expect(mockPrisma.conversation.update).toHaveBeenCalledWith({ where: { id: 'cv1' }, data: { status: 'HUMAN_TAKEOVER' } });
     expect(mocks.scheduleAiResponse).not.toHaveBeenCalled();
+  });
+
+  it('conversa @lid: o próprio número em remoteJidAlt não é confundido com o do cliente', async () => {
+    setupIncoming();
+    const ctx = ctxIn();
+    ctx.sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue('5511988887777:0@s.whatsapp.net');
+    await wa.handleOwnPhoneMessage(ctx, {
+      key: { remoteJid: '55667788@lid', remoteJidAlt: '5511999990000@s.whatsapp.net', fromMe: true, id: 'PH7' },
+      message: { conversation: 'Oi' }, messageTimestamp: Math.floor(Date.now() / 1000),
+    });
+    expect(mockPrisma.conversation.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ contactPhone: '5511988887777' }),
+    }));
   });
 
   it('eco de mensagem enviada pelo próprio sistema é ignorado', async () => {
@@ -871,6 +984,15 @@ describe('auditoria — credenciais seguras no desligamento', () => {
     expect(await wa.restoreCredsIfCorrupted(dir)).toBe('restored');
     expect(JSON.parse(fs.readFileSync(path.join(dir, 'creds.json'), 'utf8')).me.id).toBe('55119@s.whatsapp.net');
     expect(await wa.restoreCredsIfCorrupted(dir)).toBe('ok');
+  });
+
+  it('Baileys 7: queda entre os 2 passos da gravação (só .bak na pasta) → restaura; pasta vazia → missing', async () => {
+    const dir = path.join(h.authDir, 'so-bak');
+    fs.mkdirSync(dir, { recursive: true });
+    expect(await wa.restoreCredsIfCorrupted(dir)).toBe('missing');
+    fs.writeFileSync(path.join(dir, 'creds.json.bak'), JSON.stringify({ me: { id: '55119@s.whatsapp.net' } }));
+    expect(await wa.restoreCredsIfCorrupted(dir)).toBe('restored');
+    expect(await wa.hasRegisteredCreds(dir)).toBe(true);
   });
 
   it('boot: sessão com creds.json corrompido e .bak válido continua sendo reconectada', async () => {

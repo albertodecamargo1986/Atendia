@@ -35,9 +35,10 @@ describe('decideReconnect — decisão por DisconnectReason (anti-banimento)', (
     expect(decideReconnect(403)).toMatchObject({ action: 'banned', reconnect: false, status: 'BANNED' });
   });
 
-  it('500 badSession: tenta 1x; na repetição apaga credenciais e pede QR (sem loop)', () => {
-    expect(decideReconnect(500)).toMatchObject({ action: 'retry_once', reconnect: true, clearCreds: false });
-    expect(decideReconnect(500, { badSessionRetried: true })).toMatchObject({ action: 'reset', reconnect: false, clearCreds: true, reason: 'NEW_QR_REQUIRED' });
+  it('500 (erro interno do WhatsApp): backoff mantendo o login; quedas demais em 1 h param (sem loop)', () => {
+    expect(decideReconnect(500)).toMatchObject({ action: 'backoff', reconnect: true, clearCreds: false });
+    expect(decideReconnect(500, { recentDisconnects: 7 })).toMatchObject({ action: 'unstable', reconnect: false, clearCreds: false });
+    expect(decideReconnect(500, { registered: false })).toMatchObject({ action: 'qr_expired', reconnect: false });
   });
 
   it('411 multideviceMismatch: apaga credenciais e pede QR, sem reconectar', () => {

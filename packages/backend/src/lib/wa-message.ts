@@ -108,13 +108,14 @@ export function isFreshMessage(msg: any, nowMs: number = Date.now(), windowSec =
 
 /**
  * Remetente de uma mensagem individual.
- * Com JID @lid (identidade oculta do WhatsApp), o telefone vem de `key.senderPn`.
+ * Com JID @lid (identidade oculta do WhatsApp), o telefone vem de `key.remoteJidAlt` (Baileys 7;
+ * era `key.senderPn` na 6.7).
  * @returns phone = só dígitos (null se desconhecido), lid = JID @lid (se houver), replyJid = para onde responder
  */
 export function resolveSender(msg: any): { phone: string | null; lid: string | null; replyJid: string } {
   const remoteJid: string = msg?.key?.remoteJid || '';
   if (isLidJid(remoteJid)) {
-    const pn = phoneFromJid(msg?.key?.senderPn || '');
+    const pn = phoneFromJid(msg?.key?.remoteJidAlt) ?? phoneFromJid(msg?.key?.senderPn);
     return { phone: pn, lid: remoteJid, replyJid: pn ? `${pn}@s.whatsapp.net` : remoteJid };
   }
   return { phone: phoneFromJid(remoteJid), lid: null, replyJid: remoteJid };

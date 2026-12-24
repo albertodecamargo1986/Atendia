@@ -90,6 +90,17 @@ describe('LID e JIDs', () => {
     expect(s).toEqual({ phone: '5511988887777', lid: '123456789@lid', replyJid: '5511988887777@s.whatsapp.net' });
   });
 
+  it('@lid usa remoteJidAlt (Baileys 7), com ou sem sufixo de aparelho', () => {
+    const expected = { phone: '5511988887777', lid: '123456789@lid', replyJid: '5511988887777@s.whatsapp.net' };
+    expect(resolveSender({ key: { remoteJid: '123456789@lid', remoteJidAlt: '5511988887777@s.whatsapp.net' } })).toEqual(expected);
+    expect(resolveSender({ key: { remoteJid: '123456789@lid', remoteJidAlt: '5511988887777:3@s.whatsapp.net' } })).toEqual(expected);
+  });
+
+  it('telefone com remoteJidAlt @lid: continua usando o telefone', () => {
+    expect(resolveSender({ key: { remoteJid: '5511988887777@s.whatsapp.net', remoteJidAlt: '123@lid' } }))
+      .toEqual({ phone: '5511988887777', lid: null, replyJid: '5511988887777@s.whatsapp.net' });
+  });
+
   it('@lid sem senderPn: telefone desconhecido, responde para o próprio LID', () => {
     expect(resolveSender({ key: { remoteJid: '123456789@lid' } })).toEqual({ phone: null, lid: '123456789@lid', replyJid: '123456789@lid' });
   });
