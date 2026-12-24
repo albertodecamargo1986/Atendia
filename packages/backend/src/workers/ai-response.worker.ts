@@ -36,7 +36,7 @@ async function latestUserMessage(conversationId: string) {
   return prisma.message.findFirst({
     where: { conversationId, role: 'USER' },
     orderBy: { createdAt: 'desc' },
-    select: { id: true },
+    select: { id: true, mediaType: true },
   });
 }
 
@@ -150,7 +150,7 @@ export async function processAiResponseJob(job: Pick<Job<AIResponseJobData>, 'da
   if (!(await claimOnce(answeredKey, DAY_SEC))) return { skipped: 'already_answered' };
 
   try {
-    const result = await deliverAiAnswer({ tenantId, conversationId, conversation, agent, route, aiContent });
+    const result = await deliverAiAnswer({ tenantId, conversationId, conversation, agent, route, aiContent, customerSentAudio: latest.mediaType === 'AUDIO' });
     // Fotos/vídeos: falha aqui não pode repetir a resposta que já saiu
     if (toolkit?.pendingMedia.length) {
       await deliverMedia({ tenantId, conversationId, route, files: toolkit.pendingMedia })
@@ -194,6 +194,7 @@ async function deliverAiAnswer(params: {
   agent: { sendAudioFrequency: number; voiceProfile: { voiceId: string; provider: string } | null };
   route: { sessionId: string; jid: string } | null;
   aiContent: string;
+  customerSentAudio: boolean;
 }) {
   const { tenantId, conversationId, conversation, agent, route, aiContent } = params;
   const aiMessage = await prisma.message.create({
@@ -214,11 +215,11 @@ async function deliverAiAnswer(params: {
   };
   const jobOpts = { jobId: `out-${aiMessage.id}` };
 
-  // Voz: a cada N respostas (sendAudioFrequency), só para textos curtos (≤ 600 caracteres)
+  // Voz: sempre que o cliente mandou áudio, ou a cada N respostas (sendAudioFrequency), só para textos curtos (≤ 600 caracteres)
   let sendAudio = false;
   if (agent.sendAudioFrequency > 0 && aiContent.length <= MAX_TTS_CHARS) {
-    const assistantCount = await prisma.message.count({ where: { conversationId, role: 'ASSISTANT' } });
-    sendAudio = assistantCount % agent.sendAudioFrequency === 0;
+    sendAudio = params.customerSentAudio
+      || (await prisma.message.count({ where: { conversationId, role: 'ASSISTANT' } })) % agent.sendAudioFrequency === 0;
   }
 
   if (sendAudio) {

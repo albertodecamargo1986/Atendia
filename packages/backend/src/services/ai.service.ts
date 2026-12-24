@@ -5,6 +5,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import prisma from '../lib/prisma.js';
 import { getAgentContext } from './knowledge.service.js';
 import { getDecryptedKey } from './api-keys.service.js';
+import { toFriendlyAiError } from '../lib/ai-errors.js';
+import { COMPAT, compatProviderOf, type CompatProvider } from '../lib/ai-compat.js';
 
 /** Ações que a IA pode executar durante a resposta (ex.: criar reserva). */
 export interface AiToolkit {
@@ -55,6 +57,33 @@ async function getAnthropicClient(tenantId: string): Promise<Anthropic> {
   return new Anthropic({ apiKey, timeout: AI_TIMEOUT_MS });
 }
 
+function getChatClient(tenantId: string, model: string): Promise<OpenAI> {
+  const provider = compatProviderOf(model);
+  return provider ? getCompatClient(tenantId, provider) : getOpenAIClient(tenantId);
+}
+
+async function getCompatClient(tenantId: string, provider: CompatProvider): Promise<OpenAI> {
+  const apiKey = (await getDecryptedKey(tenantId, provider)) || (provider === 'GEMINI' ? process.env.GEMINI_API_KEY : undefined);
+  if (!apiKey) throw new ValidationError(`Nenhuma chave ${COMPAT[provider].name} configurada. Adicione em Configurações > Chave da IA.`);
+  return new OpenAI({ apiKey, baseURL: COMPAT[provider].baseURL, timeout: AI_TIMEOUT_MS });
+}
+
+/** Nome do modelo no provedor e limites do pedido (o raciocínio também conta em max_tokens). */
+function chatParams(model: string, maxTokens: number, temperature: number) {
+  const provider = compatProviderOf(model);
+  if (!provider) return { model: MODEL_MAP[model] || model, max_tokens: maxTokens, temperature };
+  const c = COMPAT[provider];
+  return {
+    model: c.stripPrefix ? model.slice(c.prefix.length) : model,
+    max_tokens: maxTokens + c.reasoningTokens,
+    ...(c.temperature ? { temperature } : {}),
+    ...c.extra,
+  };
+}
+
+/** Alguns modelos abertos deixam o raciocínio dentro da resposta: o cliente nunca pode ver. */
+const stripThinking = (text: string) => text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '').replace(/^[\s\S]*<\/think>/i, '').trim();
+
 export async function generateResponse(
   agentId: string,
   tenantId: string,
@@ -87,7 +116,7 @@ export async function generateResponse(
 
   let response: string;
 
-  if (agent.model.startsWith('gpt')) {
+  if (agent.model.startsWith('gpt') || compatProviderOf(agent.model)) {
     response = await callOpenAI(tenantId, agent.model, systemPrompt, conversationMessages, temperature, toolkit);
   } else if (agent.model.startsWith('claude')) {
     response = await callAnthropic(tenantId, agent.model, systemPrompt, conversationMessages, temperature, toolkit);
@@ -127,15 +156,12 @@ async function callOpenAI(
   temperature = 0.7,
   toolkit: AiToolkit | null = null,
 ): Promise<string> {
-  const openai = await getOpenAIClient(tenantId);
-  const actualModel = MODEL_MAP[model] || model;
+  const openai = await getChatClient(tenantId, model);
   const history = buildMessages(systemPrompt, messages);
   for (let round = 0; ; round++) {
     const completion = await openai.chat.completions.create({
-      model: actualModel,
+      ...chatParams(model, 1000, temperature),
       messages: history,
-      temperature,
-      max_tokens: 1000,
       ...(toolkit?.tools.length
         ? {
             tools: toolkit.tools.map((t) => ({ type: 'function' as const, function: t })),
@@ -144,8 +170,9 @@ async function callOpenAI(
         : {}),
     });
     const reply = completion.choices[0]?.message;
-    if (!toolkit || !reply?.tool_calls?.length || round >= MAX_TOOL_ROUNDS) return reply?.content || NO_ANSWER;
+    if (!toolkit || !reply?.tool_calls?.length || round >= MAX_TOOL_ROUNDS) return stripThinking(reply?.content || '') || NO_ANSWER;
 
+    // A mensagem volta inteira: no Gemini ela carrega a assinatura exigida na próxima rodada
     history.push(reply);
     for (const call of reply.tool_calls) {
       history.push({ role: 'tool', tool_call_id: call.id, content: await toolkit.execute(call.function.name, parseArgs(call.function.arguments)) });
@@ -217,6 +244,7 @@ export async function readJsonFromMedia(
   input: { imageBase64: string; mimetype: 'image/jpeg' } | { text: string },
 ): Promise<unknown> {
   const actualModel = MODEL_MAP[model] || model;
+  const provider = compatProviderOf(model);
   let raw: string;
   if (model.startsWith('claude')) {
     const anthropic = await getAnthropicClient(tenantId);
@@ -231,9 +259,10 @@ export async function readJsonFromMedia(
     });
     raw = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
   } else {
-    const openai = await getOpenAIClient(tenantId);
+    const openai = await getChatClient(tenantId, model);
     const res = await openai.chat.completions.create({
-      model: actualModel, max_tokens: 600, temperature: 0, response_format: { type: 'json_object' },
+      ...chatParams(model, 600, 0),
+      ...(provider && !COMPAT[provider].jsonMode ? {} : { response_format: { type: 'json_object' as const } }),
       messages: [
         { role: 'system', content: instructions },
         {
@@ -244,7 +273,7 @@ export async function readJsonFromMedia(
         },
       ],
     });
-    raw = res.choices[0]?.message?.content || '';
+    raw = stripThinking(res.choices[0]?.message?.content || '');
   }
   try {
     return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
@@ -259,7 +288,11 @@ export async function testAgent(
   testMessage: string
 ): Promise<string> {
   // Testar NÃO ativa o agente: rascunhos/inativos podem ser testados
-  return generateResponse(agentId, tenantId, [{ role: 'user', content: testMessage }], { allowInactive: true });
+  try {
+    return await generateResponse(agentId, tenantId, [{ role: 'user', content: testMessage }], { allowInactive: true });
+  } catch (err) {
+    throw toFriendlyAiError(err);
+  }
 }
 
 export { MODEL_MAP };

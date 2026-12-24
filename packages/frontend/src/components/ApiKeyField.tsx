@@ -5,7 +5,7 @@ import api from '../services/api';
 import { getErrorMessage } from '../lib/errors';
 import { askConfirm } from './ui/ConfirmDialog';
 
-export type AiProvider = 'OPENAI' | 'ANTHROPIC' | 'ELEVENLABS';
+export type AiProvider = 'OPENAI' | 'ANTHROPIC' | 'GEMINI' | 'GROQ' | 'OPENROUTER' | 'NVIDIA' | 'ELEVENLABS';
 
 export interface ApiKeyInfo {
   id: string;
@@ -15,7 +15,9 @@ export interface ApiKeyInfo {
 }
 
 export const PROVIDER_INFO: Record<AiProvider, {
-  name: string; subtitle: string; badge: string; badgeClass: string; placeholder: string; helpUrl: string;
+  name: string; subtitle: string; badge: string; badgeClass: string; placeholder: string; helpUrl: string; note?: string;
+  /** Passo a passo para conseguir a chave */
+  steps?: string[];
 }> = {
   OPENAI: {
     name: 'OpenAI (ChatGPT)',
@@ -32,6 +34,67 @@ export const PROVIDER_INFO: Record<AiProvider, {
     badgeClass: 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]',
     placeholder: 'sk-ant-...',
     helpUrl: 'https://console.anthropic.com/settings/keys',
+  },
+  GEMINI: {
+    name: 'Google Gemini',
+    subtitle: 'Usada pelos agentes Gemini, na leitura de comprovantes e nos áudios',
+    badge: 'GE',
+    badgeClass: 'bg-[var(--color-info-bg)] text-[var(--color-info)]',
+    placeholder: 'Cole a chave do Google AI Studio',
+    helpUrl: 'https://aistudio.google.com/apikey',
+    note: 'Tem uso grátis com limite. Ouve e fala por áudio. No uso grátis, o Google pode usar as conversas para melhorar os produtos dele; com clientes de verdade, ative o faturamento na conta do Google.',
+    steps: [
+      'Clique em "Abrir o site da chave", abaixo, e entre com sua conta do Google.',
+      'Aceite os termos, se aparecerem, e clique em "Create API key" (Criar chave de API).',
+      'Copie a chave, cole aqui e clique em "Salvar e testar".',
+      'Abra Agentes de IA, entre no seu agente, escolha um modelo "Gemini" e salve.',
+    ],
+  },
+  GROQ: {
+    name: 'Groq',
+    subtitle: 'Rápida. Lê comprovantes e ouve áudios',
+    badge: 'GQ',
+    badgeClass: 'bg-[var(--color-success-bg)] text-[var(--color-success)]',
+    placeholder: 'gsk_...',
+    helpUrl: 'https://console.groq.com/keys',
+    note: 'Grátis até 100 pedidos por dia. Uma resposta pode gastar mais de um pedido, então serve para pouco movimento. Não fala por áudio.',
+    steps: [
+      'Clique em "Abrir o site da chave", abaixo, e entre com seu e-mail ou conta do Google. Não precisa de cartão.',
+      'Clique em "Create API Key", escreva um nome (ex.: AtendIA) e confirme.',
+      'Copie a chave que começa com gsk_. Ela só aparece uma vez.',
+      'Cole aqui e clique em "Salvar e testar".',
+      'Abra Agentes de IA, entre no seu agente, escolha o modelo "Groq" e salve.',
+    ],
+  },
+  OPENROUTER: {
+    name: 'OpenRouter',
+    subtitle: 'Uma chave só para vários modelos grátis',
+    badge: 'OR',
+    badgeClass: 'bg-[var(--color-info-bg)] text-[var(--color-info)]',
+    placeholder: 'sk-or-...',
+    helpUrl: 'https://openrouter.ai/settings/keys',
+    note: 'Grátis até 50 pedidos por dia. O site sorteia o modelo a cada resposta, então a qualidade varia, e alguns modelos grátis podem guardar as conversas. Bom para testar. Não ouve nem fala por áudio.',
+    steps: [
+      'Clique em "Abrir o site da chave", abaixo, e crie uma conta.',
+      'Clique em "Create Key", escreva um nome (ex.: AtendIA) e confirme.',
+      'Copie a chave que começa com sk-or-, cole aqui e clique em "Salvar e testar".',
+      'Abra Agentes de IA, entre no seu agente, escolha o modelo "OpenRouter" e salve.',
+    ],
+  },
+  NVIDIA: {
+    name: 'NVIDIA',
+    subtitle: 'Modelo Nemotron, só para testes',
+    badge: 'NV',
+    badgeClass: 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]',
+    placeholder: 'nvapi-...',
+    helpUrl: 'https://build.nvidia.com/settings/api-keys',
+    note: 'A NVIDIA libera o uso grátis só para testes, não para atender clientes de verdade. Não ouve nem fala por áudio.',
+    steps: [
+      'Clique em "Abrir o site da chave", abaixo, e crie uma conta. O site pode pedir para confirmar o celular.',
+      'Clique em "Generate API Key" (Gerar chave).',
+      'Copie a chave que começa com nvapi-, cole aqui e clique em "Salvar e testar".',
+      'Abra Agentes de IA, entre no seu agente, escolha o modelo "NVIDIA" e salve.',
+    ],
   },
   ELEVENLABS: {
     name: 'ElevenLabs (voz)',
@@ -67,7 +130,7 @@ export default function ApiKeyField({ provider, info, onChanged, hideDelete }: P
       const { data } = await api.post('/settings/api-keys', { provider, key });
       setValue('');
       if (data?.isValid === false) {
-        toast.warning('Chave salva, mas o teste falhou. Confira se copiou a chave inteira e se há crédito na conta.');
+        toast.warning(`Chave salva, mas o teste falhou. ${typeof data?.error === 'string' ? data.error : 'Confira se copiou a chave inteira e se há crédito na conta.'}`);
       } else {
         toast.success('Chave salva e testada com sucesso!');
       }
@@ -86,7 +149,7 @@ export default function ApiKeyField({ provider, info, onChanged, hideDelete }: P
       if (data?.valid) toast.success('A chave está funcionando!');
       else {
         const reason = typeof data?.reason === 'string' ? data.reason : (typeof data?.error === 'string' ? data.error : '');
-        toast.error(`A chave não funcionou${reason ? `: ${reason}` : ''}. Confira a chave e o crédito da conta.`);
+        toast.error(`A chave não funcionou${reason ? `: ${reason}` : ''}`);
       }
       onChanged?.();
     } catch (err) {
@@ -182,13 +245,22 @@ export default function ApiKeyField({ provider, info, onChanged, hideDelete }: P
           Salvar e testar
         </button>
       </div>
+      {meta.steps && (
+        <details className="mt-3">
+          <summary className="text-sm font-medium text-[var(--text-link)] cursor-pointer">Como conseguir a chave, passo a passo</summary>
+          <ol className="list-decimal pl-5 mt-2 space-y-1.5 text-sm text-[var(--text-secondary)] max-w-[70ch]">
+            {meta.steps.map((step) => <li key={step}>{step}</li>)}
+          </ol>
+        </details>
+      )}
+      {meta.note && <p className="mt-2 text-xs text-[var(--text-secondary)] max-w-[70ch]">{meta.note}</p>}
       <a
         href={meta.helpUrl}
         target="_blank"
         rel="noopener noreferrer"
         className="mt-2 inline-flex items-center gap-1 text-xs text-[var(--text-link)] hover:underline"
       >
-        Onde consigo minha chave? <ExternalLink size={11} />
+        {meta.steps ? 'Abrir o site da chave' : 'Onde consigo minha chave?'} <ExternalLink size={11} />
       </a>
     </div>
   );

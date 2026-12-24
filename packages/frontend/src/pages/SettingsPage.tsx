@@ -370,9 +370,17 @@ export function AiKeySettings() {
         </h2>
         <p className="text-sm text-[var(--text-secondary)] mb-4">
           A chave da IA é como uma "senha" que permite ao AtendIA usar a inteligência artificial para responder
-          seus clientes. Você cria a chave no site do provedor (ex.: OpenAI) e cola aqui. Se o servidor já tiver uma
+          seus clientes. Você cria a chave no site do provedor (ex.: OpenAI ou Google) e cola aqui. Se o servidor já tiver uma
           chave própria, este passo é opcional.
         </p>
+        <h3 className="text-base font-semibold text-[var(--text-primary)]">Com uso grátis</h3>
+        <p className="text-sm text-[var(--text-secondary)] mt-1 mb-3">Basta uma. Todas têm limite de uso; se acabar, o robô só volta a responder quando o limite renovar.</p>
+        <div className="space-y-4 mb-8">
+          {(['GEMINI', 'GROQ', 'OPENROUTER', 'NVIDIA'] as const).map((p) => (
+            <ApiKeyField key={p} provider={p} info={apiKeys.find((k) => k.provider === p)} onChanged={fetchApiKeys} />
+          ))}
+        </div>
+        <h3 className="text-base font-semibold text-[var(--text-primary)] mb-3">Pagas</h3>
         <div className="space-y-4">
           <ApiKeyField provider="OPENAI" info={apiKeys.find((k) => k.provider === 'OPENAI')} onChanged={fetchApiKeys} />
           <ApiKeyField provider="ANTHROPIC" info={apiKeys.find((k) => k.provider === 'ANTHROPIC')} onChanged={fetchApiKeys} />

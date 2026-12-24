@@ -118,7 +118,8 @@ FROM ${NODE_IMAGE} AS backend
 # UID/GID FIXOS (100/101 = o que "adduser -S" já gerava nesta imagem): o instalador
 # faz chown da pasta /opt/atendia/control no host com esses números e os volumes
 # antigos (/app/data) continuam com o mesmo dono. NÃO mude sem migrar os volumes.
-RUN apk add --no-cache openssl tini \
+# ffmpeg: transforma a voz do Gemini em mensagem de voz do WhatsApp (OGG/Opus)
+RUN apk add --no-cache openssl tini ffmpeg \
  && addgroup -S -g 101 app && adduser -S -u 100 -G app -h /home/app app
 ENV NODE_ENV=production \
     PORT=3001 \

@@ -20,6 +20,8 @@ export interface AiJobData {
   triggerMessageId?: string;
 }
 
+const UNHEARD_AUDIO = '[O cliente mandou um áudio que não deu para ouvir. Peça com gentileza para escrever ou gravar de novo.]';
+
 /**
  * Contexto da IA: as últimas 20 mensagens da conversa em ordem cronológica,
  * sem mensagens SYSTEM (notas internas, avisos, erros).
@@ -31,7 +33,11 @@ export async function getConversationContext(conversationId: string, limit = AI_
     take: limit,
     select: { role: true, content: true },
   });
-  return rows.reverse().map((m) => ({ role: m.role.toLowerCase(), content: m.content }));
+  return rows.reverse().map((m) => ({
+    role: m.role.toLowerCase(),
+    // Transcrição falhou: a IA pede para repetir em vez de adivinhar
+    content: m.role === 'USER' && m.content === '[Áudio]' ? UNHEARD_AUDIO : m.content,
+  }));
 }
 
 const lastJobKey = (conversationId: string) => `ai:job:${conversationId}`;

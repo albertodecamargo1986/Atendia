@@ -7,7 +7,7 @@ import { ValidationError } from '../lib/errors.js';
 import { z } from 'zod';
 
 const saveSchema = z.object({
-  provider: z.enum(['OPENAI', 'ANTHROPIC', 'ELEVENLABS']),
+  provider: z.enum(apiKeysService.AI_PROVIDERS),
   key: z.string().min(1, 'API Key é obrigatória'),
 });
 
@@ -26,15 +26,15 @@ router.post('/', requireTenantAdmin, asyncHandler(async (req: Request, res: Resp
 }));
 
 router.post('/test', requireTenantAdmin, asyncHandler(async (req: Request, res: Response) => {
-  const { provider } = z.object({ provider: z.enum(['OPENAI', 'ANTHROPIC', 'ELEVENLABS']) }).parse(req.body);
+  const { provider } = z.object({ provider: z.enum(apiKeysService.AI_PROVIDERS) }).parse(req.body);
   const result = await apiKeysService.testExistingKey(req.user!.tenantId, provider);
   res.json(result);
 }));
 
 router.delete('/:provider', requireTenantAdmin, asyncHandler(async (req: Request, res: Response) => {
-  const provider = req.params.provider as 'OPENAI' | 'ANTHROPIC' | 'ELEVENLABS';
-  if (!['OPENAI', 'ANTHROPIC', 'ELEVENLABS'].includes(provider)) {
-    throw new ValidationError('Provider inválido. Use OPENAI, ANTHROPIC ou ELEVENLABS');
+  const provider = req.params.provider as apiKeysService.AiProvider;
+  if (!apiKeysService.AI_PROVIDERS.includes(provider)) {
+    throw new ValidationError('Provedor de IA inválido');
   }
   await apiKeysService.deleteApiKey(req.user!.tenantId, provider);
   res.json({ success: true });

@@ -41,7 +41,7 @@ const pages = [
     category: 'Área Administrativa (OWNER/ADMIN)',
     items: [
       { icon: Webhook, label: 'Webhooks', desc: 'Integre o AtendIA com sistemas externos. Quando eventos acontecem (novo ticket, mensagem recebida, contato criado, etc.), enviamos uma requisição HTTP para a URL que você configurar, com um payload contendo os dados do evento. Webhooks são a principal forma de integrar com sistemas de CRM, ERP ou automações externas.' },
-      { icon: Settings, label: 'Configurações', desc: 'Configure chaves de API (OpenAI, Anthropic, ElevenLabs), altere seu perfil, senha e gerencie autenticação de dois fatores (2FA) para maior segurança.' },
+      { icon: Settings, label: 'Configurações', desc: 'Configure chaves de API (OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, NVIDIA, ElevenLabs), altere seu perfil, senha e gerencie autenticação de dois fatores (2FA) para maior segurança.' },
     ],
   },
   {

@@ -141,7 +141,7 @@ export const NAV_SECTIONS: NavSection[] = [
         tabs: [
           { to: '/settings', label: 'Perfil', audience: 'all', keywords: ['senha', 'nome', 'email', 'duas etapas', '2fa', 'seguranca'] },
           { to: '/settings/company', label: 'Empresa', audience: 'manager', keywords: ['nome da empresa', 'plano'] },
-          { to: '/settings/ai', label: 'Chave da IA', audience: 'manager', keywords: ['openai', 'anthropic', 'elevenlabs', 'api key', 'chave'] },
+          { to: '/settings/ai', label: 'Chave da IA', audience: 'manager', keywords: ['openai', 'anthropic', 'gemini', 'google', 'groq', 'openrouter', 'nvidia', 'gratis', 'elevenlabs', 'api key', 'chave'] },
           { to: '/settings/integrations', label: 'Integrações', audience: 'manager', module: 'webhooks', keywords: ['webhook', 'crm', 'planilha', 'automacao'] },
         ],
       },

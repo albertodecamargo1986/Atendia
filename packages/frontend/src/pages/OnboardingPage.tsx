@@ -262,7 +262,8 @@ export default function OnboardingPage() {
     try {
       const hasOpenAI = apiKeys.some((k) => k.provider === 'OPENAI');
       const hasAnthropic = apiKeys.some((k) => k.provider === 'ANTHROPIC');
-      const model = !hasOpenAI && hasAnthropic ? 'claude-haiku-4-5-20251001' : 'gpt-4o-mini';
+      const hasGemini = apiKeys.some((k) => k.provider === 'GEMINI');
+      const model = hasOpenAI ? 'gpt-4o-mini' : hasAnthropic ? 'claude-haiku-4-5-20251001' : hasGemini ? 'gemini-3.5-flash-lite' : 'gpt-4o-mini';
       const { data: agent } = await api.post('/agents', {
         name: agentName.trim(),
         description: selectedTemplate?.description,
@@ -444,7 +445,7 @@ export default function OnboardingPage() {
                 </div>
               ) : (
                 <div className="text-sm text-[var(--text-secondary)] space-y-2">
-                  <p>Para conseguir sua chave (leva uns 3 minutos):</p>
+                  <p>Você só precisa de uma das duas: OpenAI ou Google Gemini. Para conseguir a da OpenAI (leva uns 3 minutos):</p>
                   <ol className="list-decimal pl-5 space-y-1">
                     <li>Abra <a className="text-[var(--text-link)] underline" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">platform.openai.com/api-keys</a> e entre (ou crie uma conta).</li>
                     <li>Em <strong>Billing</strong>, adicione um pouco de crédito (ex.: US$ 5).</li>
@@ -455,6 +456,12 @@ export default function OnboardingPage() {
               <ApiKeyField
                 provider="OPENAI"
                 info={apiKeys.find((k) => k.provider === 'OPENAI')}
+                hideDelete
+                onChanged={async () => { await loadApiKeys(); await refreshProgress(); }}
+              />
+              <ApiKeyField
+                provider="GEMINI"
+                info={apiKeys.find((k) => k.provider === 'GEMINI')}
                 hideDelete
                 onChanged={async () => { await loadApiKeys(); await refreshProgress(); }}
               />

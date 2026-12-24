@@ -1,12 +1,13 @@
 import prisma from '../lib/prisma.js';
 import { z } from 'zod';
 import { NotFoundError, ForbiddenError, ValidationError } from '../lib/errors.js';
+import { COMPAT_MODELS } from '../lib/ai-compat.js';
 import { isOverLimit } from '../lib/limits.js';
 
 const createAgentSchema = z.object({
   name: z.string().min(2, 'Nome deve ter no mínimo 2 caracteres'),
   description: z.string().optional(),
-  model: z.enum(['gpt-4o-mini', 'gpt-4o', 'claude-3-haiku', 'claude-3-sonnet', 'gpt-4.1-mini', 'gpt-4.1', 'claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001'], {
+  model: z.enum(['gpt-4o-mini', 'gpt-4o', 'claude-3-haiku', 'claude-3-sonnet', 'gpt-4.1-mini', 'gpt-4.1', 'claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001', ...COMPAT_MODELS], {
     errorMap: () => ({ message: 'Modelo inválido' }),
   }),
   systemPrompt: z.string().min(10, 'Prompt deve ter no mínimo 10 caracteres'),
@@ -25,7 +26,7 @@ const updateAgentSchema = createAgentSchema.partial();
 export type CreateAgentInput = z.infer<typeof createAgentSchema>;
 export type UpdateAgentInput = z.infer<typeof updateAgentSchema>;
 
-const MODELS = ['gpt-4o-mini', 'gpt-4o', 'claude-3-haiku', 'claude-3-sonnet', 'gpt-4.1-mini', 'gpt-4.1', 'claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001'] as const;
+const MODELS = ['gpt-4o-mini', 'gpt-4o', 'claude-3-haiku', 'claude-3-sonnet', 'gpt-4.1-mini', 'gpt-4.1', 'claude-sonnet-4-20250514', 'claude-haiku-4-5-20251001', ...COMPAT_MODELS] as const;
 const TONES = ['amigavel', 'formal', 'casual', 'tecnico', 'vendas'] as const;
 const LANGUAGES = ['pt-BR', 'en-US', 'es-ES'] as const;
 

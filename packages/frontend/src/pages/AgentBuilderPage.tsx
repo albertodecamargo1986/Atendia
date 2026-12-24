@@ -14,6 +14,11 @@ const MODELS = [
   { value: 'gpt-4.1', label: 'GPT-4.1 (OpenAI)', desc: 'Mais inteligente' },
   { value: 'claude-haiku-4-5-20251001', label: 'Claude Haiku 4.5 (Anthropic)', desc: 'Rápido e preciso' },
   { value: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4 (Anthropic)', desc: 'Equilibrado e versátil' },
+  { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Google)', desc: 'Rápido, tem uso grátis' },
+  { value: 'gemini-helium', label: 'Gemini Helium (Google)', desc: 'Mais inteligente, custa mais' },
+  { value: 'groq:qwen/qwen3.8-27b', label: 'Groq: Qwen 3.8 (grátis com limite)', desc: 'Muito rápido, até 100 pedidos por dia' },
+  { value: 'openrouter:openrouter/free', label: 'OpenRouter: modelos grátis', desc: 'Sorteia um modelo grátis, bom para testar' },
+  { value: 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b', label: 'NVIDIA: Nemotron 3.5 (só testes)', desc: 'Grátis só para testar' },
   { value: 'claude-3-haiku', label: 'Claude 3 Haiku (Anthropic, antigo)', desc: 'Modelo antigo' },
   { value: 'claude-3-sonnet', label: 'Claude 3 Sonnet (Anthropic, antigo)', desc: 'Modelo antigo' },
 ];
@@ -286,7 +291,7 @@ export default function AgentBuilderPage() {
               <div className="flex justify-between text-xs text-[var(--text-tertiary)] mt-1">
                 <span>0 = só texto</span><span>1 = toda mensagem</span><span>10 = raramente</span>
               </div>
-              <p className="text-xs text-[var(--text-tertiary)] mt-1">O agente enviará uma nota de voz a cada N mensagens de resposta, tornando o atendimento mais humano.</p>
+              <p className="text-xs text-[var(--text-tertiary)] mt-1">O agente enviará uma nota de voz a cada N mensagens de resposta, tornando o atendimento mais humano. Quando o cliente mandar um áudio, a resposta também vai em áudio.</p>
             </div>
 
             <div>
@@ -302,7 +307,7 @@ export default function AgentBuilderPage() {
               </select>
               {voiceProfiles.length === 0 && sendAudioFrequency > 0 && (
                 <p className="text-xs text-amber-600 mt-1">
-                  Configure um perfil de voz em Agentes de IA › Vozes para usar áudios personalizados. Sem perfil, será usada a voz padrão da OpenAI.
+                  Configure um perfil de voz em Agentes de IA › Vozes para usar áudios personalizados. Sem perfil, será usada uma voz padrão da OpenAI ou do Google.
                 </p>
               )}
             </div>

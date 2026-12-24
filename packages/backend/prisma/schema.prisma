@@ -699,6 +699,10 @@ enum ApiKeyProvider {
   OPENAI
   ANTHROPIC
   ELEVENLABS
+  GEMINI
+  GROQ
+  OPENROUTER
+  NVIDIA
 }
 
 // ============================================

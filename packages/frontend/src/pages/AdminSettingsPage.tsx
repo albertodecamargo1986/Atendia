@@ -98,6 +98,10 @@ export default function AdminSettingsPage() {
                 className="w-full px-3 py-2 rounded-lg border border-[var(--border-color)] bg-[var(--surface-primary)] text-sm focus:ring-2 focus:ring-purple-500 outline-none">
                 <option value="OPENAI">OpenAI</option>
                 <option value="ANTHROPIC">Anthropic</option>
+                <option value="GEMINI">Google Gemini</option>
+                <option value="GROQ">Groq</option>
+                <option value="OPENROUTER">OpenRouter</option>
+                <option value="NVIDIA">NVIDIA</option>
                 <option value="ELEVENLABS">ElevenLabs</option>
               </select>
             </div>

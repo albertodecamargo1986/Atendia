@@ -22,14 +22,14 @@ export async function getOnboardingProgress(tenantId: string): Promise<Onboardin
   const [tenant, connectedSessions, tenantAiKeys, activeAgents, businessHours] = await Promise.all([
     prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, onboardingCompletedAt: true } }),
     prisma.whatsAppSession.count({ where: { tenantId, status: 'CONNECTED' } }),
-    prisma.tenantApiKey.count({ where: { tenantId, provider: { in: ['OPENAI', 'ANTHROPIC'] } } }),
+    prisma.tenantApiKey.count({ where: { tenantId, provider: { not: 'ELEVENLABS' } } }),
     prisma.agent.count({ where: { tenantId, isActive: true } }),
     prisma.businessHour.count({ where: { tenantId } }),
   ]);
 
   if (!tenant) throw new NotFoundError('Empresa', tenantId);
 
-  const hasGlobalAiKey = !!(process.env.OPENAI_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim());
+  const hasGlobalAiKey = !!(process.env.OPENAI_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim());
 
   return {
     steps: {

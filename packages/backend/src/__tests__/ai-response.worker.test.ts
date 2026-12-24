@@ -53,6 +53,7 @@ const agent = { id: 'ag1', isActive: true, responseDelayMinMs: 0, responseDelayM
 let latestUserId = 'm3';
 let conversationStatus = 'ACTIVE';
 let audioPending = false;
+let latestMediaType: string | null = null;
 
 function setup() {
   mockPrisma.whatsAppSession.findUnique.mockResolvedValue({ restrictedUntil: null });
@@ -64,7 +65,7 @@ function setup() {
   mockPrisma.message.findFirst.mockImplementation(async (args: any) => {
     // consulta de "áudio ainda sendo transcrito"
     if (args?.where?.metadata) return audioPending ? { id: 'audio-1' } : null;
-    return { id: latestUserId };
+    return { id: latestUserId, mediaType: latestMediaType };
   });
   mockPrisma.message.findMany.mockResolvedValue([
     { role: 'ASSISTANT', content: 'resp 2' },
@@ -231,6 +232,19 @@ describe('contexto e agendamento', () => {
     expect(mocks.generateAudioResponse).toHaveBeenCalledWith(expect.any(String), 'nova', TENANT, 'openai', 'opus');
     expect(mocks.outboundAdd).toHaveBeenCalledWith('send-audio', expect.objectContaining({ audioPath: '/x/audio/a.ogg' }), expect.any(Object));
     agent.sendAudioFrequency = 0;
+  });
+});
+
+describe('IA — cliente mandou áudio', () => {
+  it('responde em áudio mesmo fora da vez', async () => {
+    latestMediaType = 'AUDIO';
+    mockPrisma.message.count.mockResolvedValue(1);
+    mocks.generateAudioResponse.mockResolvedValue('/x/audio/a.ogg');
+    agent.sendAudioFrequency = 3;
+    await run(job('m3'));
+    expect(mocks.outboundAdd).toHaveBeenLastCalledWith('send-audio', expect.any(Object), expect.any(Object));
+    agent.sendAudioFrequency = 0;
+    latestMediaType = null;
   });
 });
 

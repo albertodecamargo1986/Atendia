@@ -44,6 +44,7 @@ const configSchema = z.object({
   // Provedores de IA
   OPENAI_API_KEY: optionalString,
   ANTHROPIC_API_KEY: optionalString,
+  GEMINI_API_KEY: optionalString,
   ELEVENLABS_API_KEY: optionalString,
 
   // WhatsApp
