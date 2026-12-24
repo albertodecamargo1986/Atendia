@@ -6,7 +6,7 @@
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
-  LayoutDashboard, Headphones, Contact, MessageCircle, Bot, Megaphone,
+  LayoutDashboard, BedDouble, Headphones, Contact, MessageCircle, Bot, Megaphone,
   Smartphone, Users, Zap, FileBarChart, Settings, CreditCard, type LucideIcon,
 } from 'lucide-react';
 import { isOwnerOrAdmin, useAuthStore } from '../stores/auth';
@@ -59,6 +59,10 @@ export const NAV_SECTIONS: NavSection[] = [
         id: 'tickets', to: '/tickets', label: 'Atendimentos', icon: Headphones, audience: 'all', module: 'tickets',
         match: ['/conversations'], badge: 'tickets',
         keywords: ['conversas', 'clientes', 'mensagens', 'aguardando', 'fila', 'whatsapp', 'responder', 'caixa de entrada'],
+      },
+      {
+        id: 'bookings', to: '/bookings', label: 'Reservas', icon: BedDouble, audience: 'all',
+        keywords: ['quartos', 'hospedes', 'pousada', 'check-in', 'check-out', 'agenda', 'pix', 'comprovante', 'fotos', 'google', 'planilha'],
       },
       {
         id: 'contacts', to: '/contacts', label: 'Contatos', icon: Contact, audience: 'all', module: 'contacts',

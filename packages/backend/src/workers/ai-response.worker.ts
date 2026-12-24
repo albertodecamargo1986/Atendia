@@ -17,6 +17,8 @@ import {
   AI_LOOP_PAUSE_TEXT,
   DAY_SEC,
 } from '../lib/wa-guards.js';
+import { buildBookingToolkit, type BookingToolkit, type BotMediaFile } from '../services/booking-agent.service.js';
+import { processConversationReceipts } from '../services/receipt.service.js';
 import { sleep } from '../lib/wa-pacing.js';
 import { isInsideCustomerWindow } from '../lib/wa-provider.js';
 
@@ -121,9 +123,21 @@ export async function processAiResponseJob(job: Pick<Job<AIResponseJobData>, 'da
   await sleep(Math.floor(Math.random() * (delayMax - delayMin + 1)) + delayMin);
 
   let aiContent: string;
+  let toolkit: BookingToolkit | null = null;
   try {
+    // Reservas: um problema aqui nunca impede a resposta normal
+    try {
+      await processConversationReceipts(tenantId, conversationId);
+    } catch (err: any) {
+      console.error('[Reservas] leitura do comprovante falhou:', err.message);
+    }
+    try {
+      toolkit = await buildBookingToolkit(tenantId, conversation);
+    } catch (err: any) {
+      console.error('[Reservas] ferramentas indisponíveis:', err.message);
+    }
     const context = await getConversationContext(conversationId);
-    aiContent = await generateResponse(agent.id, tenantId, context);
+    aiContent = await generateResponse(agent.id, tenantId, context, { toolkit });
   } finally {
     emit(typingRooms, 'agent:stopped-typing', { conversationId });
   }
@@ -137,6 +151,11 @@ export async function processAiResponseJob(job: Pick<Job<AIResponseJobData>, 'da
 
   try {
     const result = await deliverAiAnswer({ tenantId, conversationId, conversation, agent, route, aiContent });
+    // Fotos/vídeos: falha aqui não pode repetir a resposta que já saiu
+    if (toolkit?.pendingMedia.length) {
+      await deliverMedia({ tenantId, conversationId, route, files: toolkit.pendingMedia })
+        .catch((err) => console.error('[Reservas] envio de arquivos falhou:', err.message));
+    }
     // A IA respondeu: a contagem de "mensagem repetida" recomeça
     await resetRepeatedMessage(conversationId).catch(() => {});
     return result;
@@ -144,6 +163,27 @@ export async function processAiResponseJob(job: Pick<Job<AIResponseJobData>, 'da
     // Falhou depois da trava (gravar/enfileirar): libera para a nova tentativa responder
     await releaseClaim(answeredKey).catch(() => {});
     throw err;
+  }
+}
+
+/** Espaço entre a resposta e cada arquivo, para chegarem em ordem. */
+const MEDIA_GAP_MS = 6_000;
+
+/** Mesma fila, limites e ritmo humano das outras mensagens automáticas (proteção contra banimento). */
+async function deliverMedia(p: {
+  tenantId: string; conversationId: string; route: { sessionId: string; jid: string } | null; files: BotMediaFile[];
+}) {
+  for (const [i, file] of p.files.entries()) {
+    const message = await prisma.message.create({
+      data: { conversationId: p.conversationId, role: 'ASSISTANT', content: file.title, mediaUrl: file.mediaUrl, mediaType: file.mediaType },
+    });
+    emit([`tenant:${p.tenantId}`, `conversation:${p.conversationId}`], 'message:new', { conversationId: p.conversationId, message });
+    if (!p.route) continue;
+    await whatsappOutboundQueue.add('send', {
+      sessionId: p.route.sessionId, tenantId: p.tenantId, conversationId: p.conversationId, jid: p.route.jid,
+      content: file.title, messageId: message.id, automatic: true,
+      media: { mediaType: file.mediaType, url: file.mediaUrl, mimetype: file.mimetype, caption: file.title },
+    }, { jobId: `out-${message.id}`, delay: MEDIA_GAP_MS * (i + 1) });
   }
 }
 

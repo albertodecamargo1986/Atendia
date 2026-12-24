@@ -370,3 +370,38 @@ body {
     to { opacity: 0; }
   }
 }
+
+/* ── Reservas: folha sempre clara e de alto contraste (feita para quem enxerga pouco) ── */
+.lodging {
+  color-scheme: light;
+  background: #ffffff;
+  color: #000000;
+  font-size: 1.125rem;
+}
+.lodging input:not([type='checkbox']),
+.lodging select,
+.lodging textarea {
+  background-color: #ffffff;
+  color: #000000;
+}
+.lodging ::placeholder {
+  color: #595959;
+}
+.lodging :focus-visible {
+  outline: 4px solid #1a4fd6;
+  outline-offset: 3px;
+}
+.lodging-grid {
+  display: grid;
+  gap: 1.25rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 27rem), 1fr));
+}
+/* Perguntas de confirmação também grandes quando a tela é a de Reservas */
+body:has(.lodging) [role='dialog']:not(.lodging) {
+  zoom: 1.1;
+}
+@media (min-width: 640px) {
+  body:has(.lodging) [role='dialog']:not(.lodging) {
+    zoom: 1.35;
+  }
+}

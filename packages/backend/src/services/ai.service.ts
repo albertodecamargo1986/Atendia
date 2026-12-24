@@ -6,6 +6,18 @@ import prisma from '../lib/prisma.js';
 import { getAgentContext } from './knowledge.service.js';
 import { getDecryptedKey } from './api-keys.service.js';
 
+/** Ações que a IA pode executar durante a resposta (ex.: criar reserva). */
+export interface AiToolkit {
+  /** Texto acrescentado às instruções do agente */
+  instructions: string;
+  tools: { name: string; description: string; parameters: Record<string, unknown> }[];
+  /** Nunca lança: devolve texto (inclusive de erro) para a IA */
+  execute: (name: string, args: Record<string, unknown>) => Promise<string>;
+}
+
+/** Rodadas de ferramentas por resposta: evita laço infinito e custo sem fim. */
+const MAX_TOOL_ROUNDS = 5;
+const NO_ANSWER = 'Desculpe, não consegui gerar uma resposta.';
 const MAX_CONTEXT_MESSAGES = 20;
 const AI_TIMEOUT_MS = 30000;
 
@@ -47,7 +59,7 @@ export async function generateResponse(
   agentId: string,
   tenantId: string,
   conversationMessages: { role: string; content: string }[],
-  options: { allowInactive?: boolean } = {}
+  options: { allowInactive?: boolean; toolkit?: AiToolkit | null } = {}
 ): Promise<string> {
   const agent = await prisma.agent.findFirst({
     where: { id: agentId, tenantId },
@@ -70,12 +82,15 @@ export async function generateResponse(
     systemPrompt += `\n\n--- Base de Conhecimento ---\n${truncated}\n--- Fim da Base de Conhecimento ---\nUse estas informações para responder com precisão quando relevante.`;
   }
 
+  const toolkit = options.toolkit ?? null;
+  if (toolkit) systemPrompt += `\n\n${toolkit.instructions}`;
+
   let response: string;
 
   if (agent.model.startsWith('gpt')) {
-    response = await callOpenAI(tenantId, agent.model, systemPrompt, conversationMessages, temperature);
+    response = await callOpenAI(tenantId, agent.model, systemPrompt, conversationMessages, temperature, toolkit);
   } else if (agent.model.startsWith('claude')) {
-    response = await callAnthropic(tenantId, agent.model, systemPrompt, conversationMessages, temperature);
+    response = await callAnthropic(tenantId, agent.model, systemPrompt, conversationMessages, temperature, toolkit);
   } else {
     throw new ValidationError(`Modelo não suportado: ${agent.model}`);
   }
@@ -109,18 +124,42 @@ async function callOpenAI(
   model: string,
   systemPrompt: string,
   messages: { role: string; content: string }[],
-  temperature = 0.7
+  temperature = 0.7,
+  toolkit: AiToolkit | null = null,
 ): Promise<string> {
   const openai = await getOpenAIClient(tenantId);
   const actualModel = MODEL_MAP[model] || model;
-  const completion = await openai.chat.completions.create({
-    model: actualModel,
-    messages: buildMessages(systemPrompt, messages),
-    temperature,
-    max_tokens: 1000,
-  });
+  const history = buildMessages(systemPrompt, messages);
+  for (let round = 0; ; round++) {
+    const completion = await openai.chat.completions.create({
+      model: actualModel,
+      messages: history,
+      temperature,
+      max_tokens: 1000,
+      ...(toolkit?.tools.length
+        ? {
+            tools: toolkit.tools.map((t) => ({ type: 'function' as const, function: t })),
+            tool_choice: round < MAX_TOOL_ROUNDS ? ('auto' as const) : ('none' as const),
+          }
+        : {}),
+    });
+    const reply = completion.choices[0]?.message;
+    if (!toolkit || !reply?.tool_calls?.length || round >= MAX_TOOL_ROUNDS) return reply?.content || NO_ANSWER;
 
-  return completion.choices[0]?.message?.content || 'Desculpe, não consegui gerar uma resposta.';
+    history.push(reply);
+    for (const call of reply.tool_calls) {
+      history.push({ role: 'tool', tool_call_id: call.id, content: await toolkit.execute(call.function.name, parseArgs(call.function.arguments)) });
+    }
+  }
+}
+
+function parseArgs(raw: string): Record<string, unknown> {
+  try {
+    const v = JSON.parse(raw || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch {
+    return {};
+  }
 }
 
 async function callAnthropic(
@@ -128,11 +167,12 @@ async function callAnthropic(
   model: string,
   systemPrompt: string,
   messages: { role: string; content: string }[],
-  temperature = 0.7
+  temperature = 0.7,
+  toolkit: AiToolkit | null = null,
 ): Promise<string> {
   const anthropic = await getAnthropicClient(tenantId);
   const actualModel = MODEL_MAP[model] || model;
-  const apiMessages = messages
+  const apiMessages: Anthropic.MessageParam[] = messages
     .filter((m) => m.role !== 'system')
     .slice(-MAX_CONTEXT_MESSAGES)
     .map((m) => ({
@@ -140,17 +180,77 @@ async function callAnthropic(
       content: m.content,
     }));
 
-  const response = await anthropic.messages.create({
-    model: actualModel,
-    max_tokens: 1000,
-    // Anthropic aceita 0 a 1
-    temperature: Math.min(temperature, 1),
-    system: systemPrompt,
-    messages: apiMessages,
-  });
+  for (let round = 0; ; round++) {
+    const response = await anthropic.messages.create({
+      model: actualModel,
+      max_tokens: 1000,
+      // Anthropic aceita 0 a 1
+      temperature: Math.min(temperature, 1),
+      system: systemPrompt,
+      messages: apiMessages,
+      ...(toolkit?.tools.length
+        ? { tools: toolkit.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters as any })) }
+        : {}),
+    });
+    const text = response.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n').trim();
+    const calls = response.content.flatMap((b) => (b.type === 'tool_use' ? [b] : []));
+    if (!toolkit || calls.length === 0 || round >= MAX_TOOL_ROUNDS) return text || NO_ANSWER;
 
-  const textBlock = response.content.find((block) => block.type === 'text');
-  return textBlock && textBlock.type === 'text' ? textBlock.text : 'Desculpe, não consegui gerar uma resposta.';
+    apiMessages.push({ role: 'assistant', content: response.content as any });
+    const results: any[] = [];
+    for (const call of calls) {
+      results.push({ type: 'tool_result', tool_use_id: call.id, content: await toolkit.execute(call.name, (call.input ?? {}) as Record<string, unknown>) });
+    }
+    if (round === MAX_TOOL_ROUNDS - 1) results.push({ type: 'text', text: 'Agora responda ao cliente em texto, sem usar mais ferramentas.' });
+    apiMessages.push({ role: 'user', content: results });
+  }
+}
+
+/**
+ * Lê uma imagem (ou o texto de um PDF) e devolve o JSON pedido nas instruções.
+ * Usa a mesma IA do agente. Retorna null quando a resposta não é um JSON.
+ */
+export async function readJsonFromMedia(
+  tenantId: string,
+  model: string,
+  instructions: string,
+  input: { imageBase64: string; mimetype: 'image/jpeg' } | { text: string },
+): Promise<unknown> {
+  const actualModel = MODEL_MAP[model] || model;
+  let raw: string;
+  if (model.startsWith('claude')) {
+    const anthropic = await getAnthropicClient(tenantId);
+    const res = await anthropic.messages.create({
+      model: actualModel, max_tokens: 600, temperature: 0, system: instructions,
+      messages: [{
+        role: 'user',
+        content: 'text' in input
+          ? input.text
+          : [{ type: 'image', source: { type: 'base64', media_type: input.mimetype, data: input.imageBase64 } }],
+      }],
+    });
+    raw = res.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('');
+  } else {
+    const openai = await getOpenAIClient(tenantId);
+    const res = await openai.chat.completions.create({
+      model: actualModel, max_tokens: 600, temperature: 0, response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: instructions },
+        {
+          role: 'user',
+          content: 'text' in input
+            ? input.text
+            : [{ type: 'image_url', image_url: { url: `data:${input.mimetype};base64,${input.imageBase64}` } }],
+        },
+      ],
+    });
+    raw = res.choices[0]?.message?.content || '';
+  }
+  try {
+    return JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+  } catch {
+    return null;
+  }
 }
 
 export async function testAgent(

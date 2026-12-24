@@ -174,7 +174,8 @@ const HOVER_ROW = '[@media(hover:hover)_and_(pointer:fine)]:hover:bg-[var(--surf
 export default function TicketsPage() {
   const { user } = useAuthStore();
   const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // ?ticket=<id>: aberto a partir de uma reserva
+  const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('ticket'));
   /** Dados completos do atendimento aberto (GET /tickets/:id) — continua visível mesmo se sair do filtro. */
   const [detail, setDetail] = useState<Ticket | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);

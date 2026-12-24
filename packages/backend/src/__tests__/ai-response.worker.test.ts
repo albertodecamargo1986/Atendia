@@ -20,6 +20,8 @@ const { h, mockPrisma, mocks } = vi.hoisted(() => ({
     aiQueueAdd: vi.fn(),
     aiQueueGetJob: vi.fn(),
     generateAudioResponse: vi.fn(),
+    buildBookingToolkit: vi.fn(),
+    processConversationReceipts: vi.fn(),
   },
 }));
 
@@ -35,6 +37,8 @@ vi.mock('../services/ai.service.js', () => ({ generateResponse: mocks.generateRe
 vi.mock('../services/whatsapp.service.js', () => ({ resolveConversationRoute: mocks.resolveConversationRoute }));
 vi.mock('../services/business-hours.service.js', () => ({ isWithinBusinessHours: mocks.isWithinBusinessHours }));
 vi.mock('../services/voice.service.js', () => ({ generateAudioResponse: mocks.generateAudioResponse, MAX_TTS_CHARS: 600 }));
+vi.mock('../services/booking-agent.service.js', () => ({ buildBookingToolkit: mocks.buildBookingToolkit }));
+vi.mock('../services/receipt.service.js', () => ({ processConversationReceipts: mocks.processConversationReceipts }));
 vi.mock('../workers/queues.js', () => ({
   whatsappOutboundQueue: { add: mocks.outboundAdd },
   aiResponseQueue: { add: mocks.aiQueueAdd, getJob: mocks.aiQueueGetJob },
@@ -69,6 +73,8 @@ function setup() {
   ]);
   mockPrisma.message.create.mockImplementation(async ({ data }: any) => ({ id: 'ai-' + Math.random(), ...data }));
   mockPrisma.conversation.update.mockImplementation(async ({ data }: any) => ({ id: 'cv1', ...data }));
+  mocks.buildBookingToolkit.mockResolvedValue(null);
+  mocks.processConversationReceipts.mockResolvedValue(undefined);
   mocks.generateResponse.mockResolvedValue('Olá! Como posso ajudar?');
   mocks.resolveConversationRoute.mockResolvedValue({ sessionId: 'sess1', jid: '5511@s.whatsapp.net' });
   mocks.isWithinBusinessHours.mockResolvedValue(true);
@@ -192,7 +198,7 @@ describe('contexto e agendamento', () => {
       { role: 'user', content: 'msg 1' },
       { role: 'user', content: 'msg 2' },
       { role: 'assistant', content: 'resp 2' },
-    ]);
+    ], { toolkit: null });
   });
 
   it('scheduleAiResponse: atraso de ~6 s e substitui o job anterior ainda pendente', async () => {
@@ -247,5 +253,35 @@ describe('IA — corridas e falhas', () => {
     await h.fakeRedis.current.set('ai:repeat:cv1', JSON.stringify({ h: 'x', n: 3 }));
     await run(job('m3'));
     expect(await h.fakeRedis.current.get('ai:repeat:cv1')).toBeNull();
+  });
+});
+
+describe('reservas', () => {
+  const files = ['a', 'b'].map((id) => ({ id, title: 'Foto ' + id, mediaUrl: '/uploads/t1/' + id + '.jpg', mediaType: 'IMAGE', mimetype: 'image/jpeg' }));
+
+  it('fotos saem depois do texto, pela fila automática (mesmos limites anti-banimento)', async () => {
+    mocks.buildBookingToolkit.mockResolvedValue({ pendingMedia: files });
+    await run(job('m3'));
+    const calls = mocks.outboundAdd.mock.calls;
+    expect(calls).toHaveLength(3);
+    expect(calls[0][1].content).toBe('Olá! Como posso ajudar?');
+    expect(calls[1][1]).toMatchObject({ automatic: true, media: { url: '/uploads/t1/a.jpg', caption: 'Foto a' } });
+    expect(calls[1][2].delay).toBeGreaterThan(0);
+    expect(calls[2][2].delay).toBeGreaterThan(calls[1][2].delay);
+  });
+
+  it('chegou mensagem nova: nem o texto nem as fotos saem', async () => {
+    mocks.buildBookingToolkit.mockResolvedValue({ pendingMedia: files });
+    mocks.generateResponse.mockImplementation(async () => { latestUserId = 'm4'; return 'x'; });
+    await run(job('m3'));
+    expect(mocks.outboundAdd).not.toHaveBeenCalled();
+  });
+
+  it('falha ao ler comprovante ou montar reservas não impede a resposta', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.processConversationReceipts.mockRejectedValue(new Error('x'));
+    mocks.buildBookingToolkit.mockRejectedValue(new Error('y'));
+    await run(job('m3'));
+    expect(mocks.outboundAdd).toHaveBeenCalledTimes(1);
   });
 });

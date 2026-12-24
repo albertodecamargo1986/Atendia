@@ -36,6 +36,7 @@ import { getQueueForWhatsapp } from './queue.service.js';
 import { downloadWhatsAppMedia, MAX_INCOMING_MEDIA_BYTES } from './voice.service.js';
 import { emitWebhookEvent } from './webhook.service.js';
 import { campaignTokenKey, recordCampaignOutcome } from './campaign.service.js';
+import { queueReceiptCheck } from '../workers/lodging-queue.js';
 import { scheduleAiResponse, AI_DEBOUNCE_MS } from '../lib/ai-schedule.js';
 import { AutoSendLimiter, AUTO_LIMITS, type AutoKind } from '../lib/wa-rate.js';
 import {
@@ -1196,6 +1197,11 @@ async function processIncomingMessage(ctx: SessionCtx, msg: any, nowMs: number, 
       mediaType: mediaType ?? null,
       whatsappSessionId: dbSessionId,
     });
+
+    // Comprovante Pix: lido mesmo se quem estiver atendendo for uma pessoa (nunca atrapalha a mensagem)
+    if (mediaUrl && (mediaType === 'IMAGE' || mediaType === 'DOCUMENT')) {
+      void queueReceiptCheck(tenantId, conversation.id, message.id).catch(() => {});
+    }
 
     const queue = await getQueueForWhatsapp(tenantId, dbSessionId);
     const { ticket, created } = await findOrCreateTicket(

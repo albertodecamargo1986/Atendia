@@ -6,4 +6,5 @@ export { startOffHoursMessageWorker } from './offhours-message.worker.js';
 export { startCampaignWorker } from './campaign.worker.js';
 export { startSubscriptionCheckWorker } from './subscription-check.worker.js';
 export { startAudioTranscriptionWorker } from './audio-transcription.worker.js';
+export { startLodgingWorker } from './lodging.worker.js';
 export { startMaintenanceWorker } from './maintenance.worker.js';

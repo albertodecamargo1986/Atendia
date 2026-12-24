@@ -23,6 +23,8 @@ import UsersPage from './pages/UsersPage';
 import BusinessHoursPage from './pages/BusinessHoursPage';
 import TicketsPage from './pages/TicketsPage';
 import ContactsPage from './pages/ContactsPage';
+import BookingsPage from './pages/BookingsPage';
+import BookingSettingsPage from './pages/BookingSettingsPage';
 import QueuesPage from './pages/QueuesPage';
 import QuickRepliesPage from './pages/QuickRepliesPage';
 import TagsPage from './pages/TagsPage';
@@ -115,6 +117,8 @@ function AppRoutes() {
           {/* Atendimento */}
           <Route index element={<DashboardPage />} />
           <Route path="tickets" element={<TicketsPage />} />
+          <Route path="bookings" element={<BookingsPage />} />
+          <Route path="bookings/settings" element={m(<BookingSettingsPage />)} />
           <Route path="contacts" element={<ContactsPage />} />
           <Route path="internal-chat" element={<InternalChatPage />} />
 

@@ -65,6 +65,7 @@ async function bootstrap() {
     ['/settings/api-keys', 'rotas de chaves de IA', () => import('./routes/api-keys.js')],
     ['/tickets', 'rotas de atendimentos', () => import('./routes/tickets.js')],
     ['/queues', 'rotas de filas', () => import('./routes/queues.js')],
+    ['/bookings', 'rotas de reservas', () => import('./routes/bookings.js')],
     ['/contacts', 'rotas de contatos', () => import('./routes/contacts.js')],
     ['/quick-replies', 'rotas de respostas rápidas', () => import('./routes/quick-replies.js')],
     ['/tags', 'rotas de etiquetas', () => import('./routes/tags.js')],
@@ -215,6 +216,7 @@ async function bootstrap() {
   workersMod?.startOffHoursMessageWorker?.();
   workersMod?.startCampaignWorker?.();
   workersMod?.startAudioTranscriptionWorker?.();
+  workersMod?.startLodgingWorker?.();
   workersMod?.startMaintenanceWorker?.();
   workersMod?.startSubscriptionCheckWorker?.();
   autoCloseMod?.startTicketAutoCloseWorker?.();
